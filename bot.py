@@ -26,6 +26,8 @@ logging.basicConfig(
 )
 # The HTTP library logs every request (and the URL contains your token), so keep it quiet.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+# The scheduler logs every run of the every-minute job; only show its problems.
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
 
 HELP_TEXT = (
