@@ -81,6 +81,15 @@ It's worked out when tapped. A button on last Monday's message should still jump
 **Why `html.escape` everywhere?**
 Messages use Telegram's HTML formatting. If a venue name contained `<` or `&`, it would break the message (or inject formatting). Escaping turns them into safe text. There's a test for this.
 
+**How does the before-class nudge work?**
+The same every-minute job (`every_minute` in `reminders.py`) also runs `nudge_check`. For each user it looks at today's lessons and asks: is a class starting within the next N minutes (default 15) that we haven't nudged about yet? It remembers the start time of the last class nudged (`last_nudge`, like `2027-01-11T09:00`). Because those strings sort in time order, "already nudged" is just `key <= last_nudge`. Classes starting at the same time come in one message.
+
+**Why is this the main feature?**
+I checked NUS's official app (uNivUS) first. It shows your timetable well, synced from EduRec, but I couldn't find any class reminders. So instead of competing on *viewing* a timetable, the bot focuses on *reminding*: it comes to you, in Telegram, without you opening anything.
+
+**Why run the morning check and the nudge check separately inside `every_minute`?**
+Each is wrapped in its own try/except. A bug in one feature should never take down the other.
+
 **What happens when something breaks?**
 `on_error` in `bot.py` logs the error and tells the user to try again later, instead of the bot going silent.
 

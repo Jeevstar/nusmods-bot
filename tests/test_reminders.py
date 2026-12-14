@@ -111,6 +111,63 @@ def test_next_class_day():
     assert reminders.next_class_day([], date(2027, 1, 11), sem_start) is None
 
 
+LAB_AT_9 = {
+    "module": "CG2111A", "lessonType": "Laboratory", "classNo": "04", "day": "Monday",
+    "startTime": "0900", "endTime": "1200", "venue": "E4A-04-08", "weeks": None,
+}
+TUT_AT_9 = dict(LAB_AT_9, module="CS1231", lessonType="Tutorial", classNo="04", venue="COM3-02-60")
+SEM = date(2027, 1, 11)
+
+
+def test_due_nudge_window():
+    lessons = [MONDAY_LECTURE, LAB_AT_9]  # 08:00 and 09:00 on Monday
+    assert reminders.due_nudge(lessons, sg(2027, 1, 11, 7, 44), SEM, 15, None) is None  # too early
+    key, starting = reminders.due_nudge(lessons, sg(2027, 1, 11, 7, 45), SEM, 15, None)
+    assert key == "2027-01-11T08:00" and starting == [MONDAY_LECTURE]
+    # Already nudged for 08:00, so at 08:50 the 09:00 lab is next.
+    key, starting = reminders.due_nudge(lessons, sg(2027, 1, 11, 8, 50), SEM, 15, "2027-01-11T08:00")
+    assert key == "2027-01-11T09:00" and starting == [LAB_AT_9]
+    # Once a class has started, it's too late to nudge.
+    assert reminders.due_nudge([LAB_AT_9], sg(2027, 1, 11, 9, 0), SEM, 15, None) is None
+
+
+def test_due_nudge_respects_weeks_and_custom_minutes():
+    week3_only = dict(LAB_AT_9, weeks=[3, 4, 5])
+    assert reminders.due_nudge([week3_only], sg(2027, 1, 11, 8, 50), SEM, 15, None) is None  # Week 1
+    assert reminders.due_nudge([LAB_AT_9], sg(2027, 1, 11, 8, 50), SEM, 5, None) is None  # 5-min setting
+    assert reminders.due_nudge([LAB_AT_9], sg(2027, 1, 11, 8, 55), SEM, 5, None) is not None
+
+
+def test_nudge_text_combines_clashes():
+    text = reminders.nudge_text([LAB_AT_9, TUT_AT_9], sg(2027, 1, 11, 8, 45))
+    assert text.startswith("⏰ <b>In 15 min</b> · 2 classes at the same time")
+    assert "CG2111A" in text and "CS1231" in text
+
+
+def test_nudge_check_sends_once_per_class(temp_db):
+    db.save_timetable(1, 2, [MONDAY_LECTURE, LAB_AT_9])
+    bot = FakeBot()
+    for minute in range(40, 60):  # every minute from 07:40 to 07:59
+        asyncio.run(reminders.nudge_check(bot, sg(2027, 1, 11, 7, minute)))
+    for minute in range(40, 60):  # and 08:40 to 08:59
+        asyncio.run(reminders.nudge_check(bot, sg(2027, 1, 11, 8, minute)))
+
+    assert len(bot.sent) == 2
+    assert "In 15 min" in bot.sent[0][1] and "MA1521" in bot.sent[0][1]
+    assert "CG2111A" in bot.sent[1][1]
+
+
+def test_nudge_off_and_custom_minutes(temp_db):
+    db.save_timetable(1, 2, [LAB_AT_9])
+    db.save_timetable(2, 2, [LAB_AT_9])
+    db.set_nudge_minutes(1, 0)
+    db.set_nudge_minutes(2, 30)
+    bot = FakeBot()
+    asyncio.run(reminders.nudge_check(bot, sg(2027, 1, 11, 8, 30)))
+    assert [chat_id for chat_id, _ in bot.sent] == [2]
+    assert "In 30 min" in bot.sent[0][1]
+
+
 def test_blocked_user_gets_turned_off_and_others_still_get_theirs(temp_db):
     db.save_timetable(1, 2, [MONDAY_LECTURE])
     db.save_timetable(2, 2, [MONDAY_LECTURE])
@@ -120,3 +177,4 @@ def test_blocked_user_gets_turned_off_and_others_still_get_theirs(temp_db):
 
     assert [chat_id for chat_id, _ in bot.sent] == [2]
     assert db.get_notify_settings(1) == (False, "08:00")
+    assert db.get_nudge_minutes(1) == 0  # all reminders off for them

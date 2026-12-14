@@ -48,6 +48,7 @@ COMMANDS = [
     BotCommand("tomorrow", "Your classes tomorrow"),
     BotCommand("week", "Your classes this week"),
     BotCommand("notify", "Morning message settings"),
+    BotCommand("nudge", "Reminder before each class"),
     BotCommand("mymodules", "Your saved modules"),
     BotCommand("module", "Look up a module, e.g. /module CS1010"),
     BotCommand("import", "Save your timetable from a NUSMods link"),
@@ -70,6 +71,10 @@ HELP_TEXT = (
     "/notify 07:30: change the time\n"
     "/notify off · /notify on\n"
     "/notify test: preview it now\n\n"
+    "<b>⏰ Before-class reminder</b>\n"
+    "/nudge: see your settings\n"
+    "/nudge 10: remind me 10 min before\n"
+    "/nudge off · /nudge on\n\n"
     "<b>📚 Modules</b>\n"
     "/mymodules: your saved modules\n"
     "/module CS1010: look up any module\n\n"
@@ -144,8 +149,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(
         update,
         f"👋 <b>Hi {name}!</b>\n\n"
-        "I send NUS students their classes every morning, so you never have to dig through "
-        "NUSMods to find where your next tutorial is.\n\n"
+        "I make sure you never miss a class: your schedule every morning, and a reminder "
+        "just before each class with where it is.\n\n"
         "<b>Set up in 30 seconds:</b>\n"
         f"{HOW_TO_IMPORT}\n\n"
         "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>",
@@ -268,9 +273,14 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         f"{' · '.join(f'<b>{escape(m)}</b>' for m in modules)}\n\n"
     )
     if enabled:
-        text += f"☀️ I'll message you at <b>{time}</b> on days you have classes. Change it with /notify."
+        text += f"☀️ Morning message at <b>{time}</b> on days you have classes (/notify)\n"
     else:
-        text += "🔕 Morning messages are off. Turn them on with /notify on."
+        text += "🔕 Morning messages are off (/notify on)\n"
+    nudge_minutes = db.get_nudge_minutes(chat_id)
+    if nudge_minutes:
+        text += f"⏰ Reminder <b>{nudge_minutes} min</b> before each class (/nudge)"
+    else:
+        text += "🔕 Before-class reminders are off (/nudge on)"
     if not_found:
         text += f"\n\n⚠️ Couldn't find these on NUSMods: {escape(', '.join(not_found))}"
 
@@ -339,6 +349,41 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+DEFAULT_NUDGE_MINUTES = 15
+
+
+async def nudge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/nudge (show settings), /nudge on, /nudge off, /nudge 10"""
+    chat_id = update.effective_chat.id
+    minutes = db.get_nudge_minutes(chat_id)
+    if minutes is None:
+        await reply(update, "Add your timetable first, then I can remind you before each class:\n\n" + HOW_TO_IMPORT)
+        return
+
+    arg = context.args[0].lower().removesuffix("min").removesuffix("m") if context.args else ""
+    if arg == "off":
+        db.set_nudge_minutes(chat_id, 0)
+        await reply(update, "🔕 Before-class reminders are <b>off</b>. Turn them back on with /nudge on.")
+    elif arg == "on":
+        db.set_nudge_minutes(chat_id, DEFAULT_NUDGE_MINUTES)
+        await reply(update, f"⏰ Reminders are <b>on</b>, <b>{DEFAULT_NUDGE_MINUTES} min</b> before each class.")
+    elif arg:
+        if not arg.isdigit() or not 1 <= int(arg) <= 120:
+            await reply(update, "🤔 Give me a number of minutes from 1 to 120, like <code>/nudge 10</code>")
+            return
+        db.set_nudge_minutes(chat_id, int(arg))
+        await reply(update, f"✅ Done! I'll remind you <b>{int(arg)} min</b> before each class.")
+    else:
+        status = f"⏰ <b>On</b>, <b>{minutes} min</b> before each class" if minutes else "🔕 <b>Off</b>"
+        await reply(
+            update,
+            f"⏰ <b>Before-class reminder</b>\n{status}\n\n"
+            "<code>/nudge 10</code>: remind me 10 min before\n"
+            "<code>/nudge off</code>: turn off\n"
+            "<code>/nudge on</code>: turn on (15 min)",
+        )
+
+
 async def send_test_morning(update: Update) -> None:
     """Send the morning message for the user's next day with classes, right now."""
     loaded = load_timetable(update.effective_chat.id)
@@ -379,14 +424,15 @@ async def set_up_profile(app: Application) -> None:
     await app.bot.set_my_commands(COMMANDS)
     # Shown on the bot's profile and in search results (max 120 characters).
     await app.bot.set_my_short_description(
-        "Your NUS classes every morning. Unofficial, built on NUSMods."
+        "Never miss an NUS class: morning schedule + reminders before each class. Unofficial."
     )
     # Shown in an empty chat before the user taps Start (max 512 characters).
     await app.bot.set_my_description(
         "👋 I send NUS students their classes every morning.\n\n"
         "📅 Today's classes, times and venues\n"
         "🗓️ Your whole week at a glance\n"
-        "☀️ A morning message on days you have classes\n\n"
+        "☀️ A morning message on days you have classes\n"
+        "⏰ A reminder 15 min before each class\n\n"
         "Just paste your NUSMods timetable link to start.\n\n"
         "Unofficial. Not affiliated with NUS or NUSMods."
     )
@@ -406,6 +452,7 @@ def main() -> None:
     app.add_handler(CommandHandler("week", week))
     app.add_handler(CommandHandler("mymodules", my_modules))
     app.add_handler(CommandHandler("notify", notify))
+    app.add_handler(CommandHandler("nudge", nudge))
     app.add_handler(CommandHandler("clear", clear))
     app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(day|week):"))
     # A plain message containing a NUSMods timetable link counts as /import.
@@ -416,7 +463,7 @@ def main() -> None:
 
     # Every minute, check whose morning message is due. Checking often (instead of
     # one job per user) means new users and changed times just work, even after a restart.
-    app.job_queue.run_repeating(reminders.send_morning_messages, interval=60, first=5)
+    app.job_queue.run_repeating(reminders.every_minute, interval=60, first=5)
 
     # Polling = keep asking Telegram "any new messages?" Runs until you press Ctrl+C.
     app.run_polling()

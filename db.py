@@ -37,6 +37,8 @@ _NEW_COLUMNS = {
     "notify_enabled": "INTEGER NOT NULL DEFAULT 1",  # morning message on (1) or off (0)
     "notify_time": "TEXT NOT NULL DEFAULT '08:00'",  # HH:MM, Singapore time
     "last_notified": "TEXT",  # date of the last morning check, e.g. 2027-01-11
+    "nudge_minutes": "INTEGER NOT NULL DEFAULT 15",  # minutes before class; 0 = off
+    "last_nudge": "TEXT",  # start of the last class nudged, e.g. 2027-01-11T09:00
 }
 
 
@@ -100,6 +102,49 @@ def set_notify(chat_id: int, enabled: bool | None = None, time: str | None = Non
                 "UPDATE users SET notify_time = ?, last_notified = NULL WHERE chat_id = ?",
                 (time, chat_id),
             ).rowcount
+    return changed > 0
+
+
+@dataclass
+class NudgeUser:
+    chat_id: int
+    semester: int
+    lessons: list[dict]
+    nudge_minutes: int
+    last_nudge: str | None
+
+
+def get_users_to_nudge() -> list[NudgeUser]:
+    """Everyone who has before-class nudges turned on."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT chat_id, semester, lessons, nudge_minutes, last_nudge
+            FROM users WHERE nudge_minutes > 0
+            """
+        ).fetchall()
+    return [NudgeUser(r[0], r[1], json.loads(r[2]), r[3], r[4]) for r in rows]
+
+
+def mark_nudged(chat_id: int, class_start: str) -> None:
+    """Remember the latest class we nudged about, so it's never sent twice."""
+    with _connect() as conn:
+        conn.execute("UPDATE users SET last_nudge = ? WHERE chat_id = ?", (class_start, chat_id))
+
+
+def get_nudge_minutes(chat_id: int) -> int | None:
+    """Minutes before class (0 = off), or None if the user has no saved timetable."""
+    with _connect() as conn:
+        row = conn.execute("SELECT nudge_minutes FROM users WHERE chat_id = ?", (chat_id,)).fetchone()
+    return None if row is None else row[0]
+
+
+def set_nudge_minutes(chat_id: int, minutes: int) -> bool:
+    """Set how many minutes before class to nudge (0 turns it off)."""
+    with _connect() as conn:
+        changed = conn.execute(
+            "UPDATE users SET nudge_minutes = ? WHERE chat_id = ?", (minutes, chat_id)
+        ).rowcount
     return changed > 0
 
 
