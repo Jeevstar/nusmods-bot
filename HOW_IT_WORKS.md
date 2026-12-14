@@ -28,6 +28,8 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `db.py` | SQLite storage | **Upsert**: `INSERT ... ON CONFLICT DO UPDATE` saves a new user or replaces an existing one in one query |
 | `reminders.py` | The daily morning message | A **job** runs every minute and asks "whose time has come?" |
 | `keyboards.py` | The ◀ / ▶ buttons under messages | **Callback data**: each button carries a short string like `day:2027-01-12`; when tapped, `on_button` edits the message in place |
+| `addflow.py` | `/add` and `/events` | **ConversationHandler**: remembers which question each user is on (a "state machine"), so their next tap or message goes to the right function |
+| `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
 | `tests/` | Automated checks (`pytest`) | Each test sets up input, runs one function, checks the output |
 
@@ -95,6 +97,22 @@ Each is wrapped in its own try/except. A bug in one feature should never take do
 
 **Privacy?**
 It only stores the chat ID and lessons. `/clear` deletes everything. The token lives in `.env`, which is never committed.
+
+### Why store user changes as separate "events" instead of editing the saved timetable?
+
+The NUSMods timetable is the "base"; extra classes, cancellations and deadlines are stored in their own `events` table, each for one date. When showing a day, `schedule.day_lessons` merges them: extra classes are added, and cancelled classes are marked `cancelled`. This keeps one-off changes from wiping out the regular timetable, re-importing your timetable doesn't delete them, and the same merge feeds `/today`, `/week`, the morning message and the nudges, so they can never disagree.
+
+### How is a cancelled class matched to the right lesson?
+
+By a key: module + lesson type + start time (`CS1231|Tutorial|1600`), plus the date. It's stable even if the timetable is re-imported.
+
+### How do deadline reminders avoid double-sending?
+
+Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* sending (same "mark first" rule as the morning message). If a deadline is added less than 2 hours before it's due, only the 2 h reminder goes out and the 24 h one is marked as skipped.
+
+### Why can't one user delete another user's events?
+
+`DELETE ... WHERE id = ? AND chat_id = ?`. The button only carries the event id, which someone could guess, so the query also checks it belongs to the person tapping.
 
 ## Things to try, to check you understand
 

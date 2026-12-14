@@ -25,6 +25,25 @@ def _connect():
             """
         )
         _add_missing_columns(conn)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id     INTEGER NOT NULL,
+                kind        TEXT    NOT NULL,  -- 'class' (extra class), 'deadline' or 'cancel'
+                module      TEXT    NOT NULL,
+                title       TEXT    NOT NULL DEFAULT '',
+                date        TEXT    NOT NULL,  -- 2027-01-20
+                start       TEXT,              -- 1400 (deadlines: the due time)
+                end_time    TEXT,              -- 1600 (extra classes only)
+                venue       TEXT    NOT NULL DEFAULT '',
+                lesson_key  TEXT,              -- which regular class is cancelled
+                reminded_24h INTEGER NOT NULL DEFAULT 0,
+                reminded_2h  INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS events_by_chat ON events (chat_id, date)")
         yield conn
         conn.commit()
     finally:
@@ -179,4 +198,83 @@ def delete_user(chat_id: int) -> bool:
     """Delete everything saved about a user. Returns True if there was anything."""
     with _connect() as conn:
         deleted = conn.execute("DELETE FROM users WHERE chat_id = ?", (chat_id,)).rowcount
+        deleted += conn.execute("DELETE FROM events WHERE chat_id = ?", (chat_id,)).rowcount
     return deleted > 0
+
+
+# ---------- Events the user adds themselves (extra classes, cancellations, deadlines) ----------
+
+_EVENT_COLUMNS = (
+    "id, chat_id, kind, module, title, date, start, end_time, venue, lesson_key, reminded_24h, reminded_2h"
+)
+
+
+def _event(row) -> dict:
+    keys = [name.strip() for name in _EVENT_COLUMNS.split(",")]
+    return dict(zip(keys, row))
+
+
+def add_event(
+    chat_id: int,
+    kind: str,
+    module: str,
+    date: str,
+    title: str = "",
+    start: str | None = None,
+    end_time: str | None = None,
+    venue: str = "",
+    lesson_key: str | None = None,
+) -> int:
+    """Save an extra class, cancellation or deadline. Returns its id."""
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO events (chat_id, kind, module, title, date, start, end_time, venue, lesson_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (chat_id, kind, module, title, date, start, end_time, venue, lesson_key),
+        )
+        return cursor.lastrowid
+
+
+def get_events(chat_id: int, start_date: str, end_date: str | None = None) -> list[dict]:
+    """A user's events from start_date to end_date (inclusive; one day if end_date is None)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT {_EVENT_COLUMNS} FROM events
+            WHERE chat_id = ? AND date BETWEEN ? AND ?
+            ORDER BY date, start
+            """,
+            (chat_id, start_date, end_date or start_date),
+        ).fetchall()
+    return [_event(r) for r in rows]
+
+
+def delete_event(chat_id: int, event_id: int) -> bool:
+    """Delete one event. Only the user who made it can delete it."""
+    with _connect() as conn:
+        deleted = conn.execute(
+            "DELETE FROM events WHERE id = ? AND chat_id = ?", (event_id, chat_id)
+        ).rowcount
+    return deleted > 0
+
+
+def get_pending_deadlines(since_date: str) -> list[dict]:
+    """Deadlines (for everyone) from since_date on that still have a reminder to send."""
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT {_EVENT_COLUMNS} FROM events
+            WHERE kind = 'deadline' AND date >= ? AND (reminded_24h = 0 OR reminded_2h = 0)
+            """,
+            (since_date,),
+        ).fetchall()
+    return [_event(r) for r in rows]
+
+
+def mark_deadline_reminded(event_id: int, which: str) -> None:
+    """Record that the 24h or 2h reminder was sent (which = '24h' or '2h')."""
+    column = {"24h": "reminded_24h", "2h": "reminded_2h"}[which]
+    with _connect() as conn:
+        conn.execute(f"UPDATE events SET {column} = 1 WHERE id = ?", (event_id,))

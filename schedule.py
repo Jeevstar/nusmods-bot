@@ -25,6 +25,7 @@ LESSON_STYLE = {
     "Recitation": ("💬", "Recitation"),
     "Seminar-Style Module Class": ("💬", "Seminar"),
     "Workshop": ("🛠️", "Workshop"),
+    "Extra class": ("⭐", "Extra class"),
 }
 
 
@@ -65,6 +66,60 @@ def lessons_on(lessons: list[dict], day: date, sem_start: date) -> list[dict]:
     return sorted(todays, key=lambda lesson: lesson["startTime"])
 
 
+def lesson_key(lesson: dict) -> str:
+    """Identifies a regular class, e.g. 'CS1231|Tutorial|1600' (used to cancel one)."""
+    return f"{lesson['module']}|{lesson['lessonType']}|{lesson['startTime']}"
+
+
+def day_lessons(lessons: list[dict], day_events: list[dict], day: date, sem_start: date) -> list[dict]:
+    """The day's regular lessons plus the user's own changes:
+    extra classes are added, and cancelled classes are marked cancelled."""
+    iso = day.isoformat()
+    cancelled = {e["lesson_key"] for e in day_events if e["kind"] == "cancel" and e["date"] == iso}
+    result = [
+        dict(lesson, cancelled=True) if lesson_key(lesson) in cancelled else lesson
+        for lesson in lessons_on(lessons, day, sem_start)
+    ]
+    for e in day_events:
+        if e["kind"] == "class" and e["date"] == iso:
+            result.append(
+                {
+                    "module": e["module"],
+                    "lessonType": "Extra class",
+                    "classNo": "",
+                    "day": DAYS[day.weekday()],
+                    "startTime": e["start"],
+                    "endTime": e["end_time"],
+                    "venue": e["venue"],
+                    "weeks": None,
+                    "extra": True,
+                }
+            )
+    return sorted(result, key=lambda lesson: lesson["startTime"])
+
+
+def active(lessons: list[dict]) -> list[dict]:
+    """Leave out cancelled classes."""
+    return [lesson for lesson in lessons if not lesson.get("cancelled")]
+
+
+def deadlines_on(day_events: list[dict], day: date) -> list[dict]:
+    iso = day.isoformat()
+    return sorted(
+        (e for e in day_events if e["kind"] == "deadline" and e["date"] == iso),
+        key=lambda e: e["start"] or "2359",
+    )
+
+
+def format_deadlines(deadlines: list[dict]) -> str:
+    """📝 Due card, e.g.  📝 CS1231 PS3 / Due 23:59"""
+    items = [
+        f"📝 <b>{escape(d['module'])}</b> {escape(d['title'])}\nDue <b>{_time(d['start'] or '2359')}</b>"
+        for d in deadlines
+    ]
+    return "<blockquote>" + "\n\n".join(items) + "</blockquote>"
+
+
 def _time(hhmm: str) -> str:
     return f"{hhmm[:2]}:{hhmm[2:]}"
 
@@ -84,8 +139,12 @@ def format_lesson(lesson: dict, weeks_note: bool = False) -> str:
     <i>Odd weeks</i>          ← only with weeks_note, and only if it doesn't run every week
     """
     emoji, name = LESSON_STYLE.get(lesson["lessonType"], ("📘", lesson["lessonType"]))
-    lines = [f"{emoji} <b>{escape(lesson['module'])}</b> {escape(name)}"]
+    title = f"<b>{escape(lesson['module'])}</b> {escape(name)}"
     when = f"<b>{_time(lesson['startTime'])} – {_time(lesson['endTime'])}</b>"
+    if lesson.get("cancelled"):
+        # Crossed out, without the venue link (you're not going there).
+        return f"❌ <s>{title}</s>\n<s>{when}</s>  ·  <i>Cancelled</i>"
+    lines = [f"{emoji} {title}"]
     if lesson["venue"]:
         when += f"  ·  {_venue(lesson['venue'])}"
     lines.append(when)
@@ -136,12 +195,18 @@ def _empty_day_text(day: date, sem_start: date) -> str:
     return "🌴 <i>No classes. Enjoy the free day!</i>"
 
 
-def format_day(lessons: list[dict], day: date, sem_start: date) -> str:
-    """A readable message for one day's lessons."""
-    todays = lessons_on(lessons, day, sem_start)
-    if not todays:
-        return f"{day_header(day, sem_start)}\n\n{_empty_day_text(day, sem_start)}"
-    return f"{day_header(day, sem_start)}\n{card(todays)}"
+def format_day(lessons: list[dict], day: date, sem_start: date, day_events: list[dict] = ()) -> str:
+    """A readable message for one day: classes (with the user's changes) and deadlines."""
+    todays = day_lessons(lessons, list(day_events), day, sem_start)
+    deadlines = deadlines_on(list(day_events), day)
+    parts = [day_header(day, sem_start)]
+    if todays:
+        parts.append(card(todays))
+    else:
+        parts.append("\n" + _empty_day_text(day, sem_start))
+    if deadlines:
+        parts.append(f"\n📝 <b>Due today</b>\n{format_deadlines(deadlines)}")
+    return "\n".join(parts)
 
 
 def summary_line(lessons_today: list[dict]) -> str:
@@ -175,22 +240,27 @@ def week_monday(any_day: date) -> date:
     return any_day - timedelta(days=any_day.weekday())
 
 
-def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
-    """Monday to Friday of the week containing any_day (plus weekend days with lessons)."""
+def format_week(lessons: list[dict], any_day: date, sem_start: date, week_events: list[dict] = ()) -> str:
+    """Monday to Friday of the week containing any_day (plus weekend days with anything on)."""
     monday = week_monday(any_day)
     friday = monday + timedelta(days=4)
     label, _ = teaching_week(monday, sem_start)
     header = f"🗓️ <b>{label}</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}"
 
+    week_events = list(week_events)
     parts = [header]
     for offset in range(7):
         day = monday + timedelta(days=offset)
-        days_lessons = lessons_on(lessons, day, sem_start)
-        if offset >= 5 and not days_lessons:
+        days_lessons = day_lessons(lessons, week_events, day, sem_start)
+        deadlines = deadlines_on(week_events, day)
+        if offset >= 5 and not days_lessons and not deadlines:
             continue  # skip empty weekends
-        title = f"<b>{DAYS[day.weekday()].upper()}</b>  ·  {day.day} {day:%b}"
+        section = f"<b>{DAYS[day.weekday()].upper()}</b>  ·  {day.day} {day:%b}\n"
         if days_lessons:
-            parts.append(f"{title}\n{card(days_lessons)}")
+            section += card(days_lessons)
         else:
-            parts.append(f"{title}\n<i>🌴 No classes</i>")
+            section += "<i>🌴 No classes</i>"
+        if deadlines:
+            section += "\n" + format_deadlines(deadlines)
+        parts.append(section)
     return "\n\n".join(parts)  # blank line between days (see format_timetable)

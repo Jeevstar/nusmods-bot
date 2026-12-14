@@ -11,6 +11,7 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 - `/module CS1010`: title, units and exam date for any module
 - ⏰ Reminder before each class with the venue (`/nudge 10`, `/nudge off`), default 15 min
 - Morning message with your classes for the day, only on days you have classes (`/notify 07:30`, `/notify off`)
+- ➕ `/add` for changes NUSMods doesn't know about: ⭐ extra classes (shown in your schedule, with reminders), 🚫 cancelled classes (crossed out, no reminder) and 📝 deadlines (reminders 24 h and 2 h before). `/events` lists and deletes them
 - `/mymodules`, `/clear` (deletes your data)
 
 ## Status

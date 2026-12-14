@@ -1,4 +1,5 @@
-"""Reminders: the daily morning message, and a nudge just before each class."""
+"""Reminders: the daily morning message, a nudge just before each class,
+and reminders before deadlines the user added."""
 
 import logging
 from datetime import date, datetime, timedelta
@@ -7,31 +8,16 @@ from telegram.error import Forbidden
 from telegram.ext import ContextTypes
 
 import db
+import events
 from config import SEMESTER_START, SGT
+from events import parse_time  # noqa: F401  (bot.py uses reminders.parse_time for /notify)
 from keyboards import day_buttons
-from schedule import card, format_day, lessons_on, summary_line
+from schedule import active, card, day_lessons, deadlines_on, format_day, format_deadlines, lessons_on, summary_line
 
 log = logging.getLogger(__name__)
 
 # If the bot was offline at someone's time, still send it if we're back within this long.
 CATCH_UP = timedelta(hours=2)
-
-
-def parse_time(text: str) -> str | None:
-    """'7:30', '07:30' or '0730' → '07:30'. Returns None if it isn't a valid time."""
-    text = text.strip().replace(".", ":")
-    if ":" in text:
-        hours, _, minutes = text.partition(":")
-    elif text.isdigit() and len(text) in (3, 4):
-        hours, minutes = text[:-2], text[-2:]
-    else:
-        return None
-    if not (hours.isdigit() and minutes.isdigit()):
-        return None
-    h, m = int(hours), int(minutes)
-    if 0 <= h <= 23 and 0 <= m <= 59:
-        return f"{h:02d}:{m:02d}"
-    return None
 
 
 def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
@@ -47,13 +33,17 @@ def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
     return scheduled <= now < scheduled + CATCH_UP
 
 
-def morning_text(lessons: list[dict], day: date, sem_start: date) -> str:
+def morning_text(lessons: list[dict], day: date, sem_start: date, day_events: list[dict] = ()) -> str:
     """The morning message itself. Used by the real 8am job and by /notify test."""
-    todays = lessons_on(lessons, day, sem_start)
+    day_events = list(day_events)
+    todays = active(day_lessons(lessons, day_events, day, sem_start))
+    deadlines = deadlines_on(day_events, day)
     greeting = "☀️ <b>Good morning!</b>"
     if todays:
         greeting += " " + summary_line(todays)
-    return greeting + "\n\n" + format_day(lessons, day, sem_start)
+    if deadlines:
+        greeting += f" 📝 {len(deadlines)} due today."
+    return greeting + "\n\n" + format_day(lessons, day, sem_start, day_events)
 
 
 def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date | None:
@@ -67,25 +57,77 @@ def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date
 
 
 async def every_minute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every minute: morning messages, then before-class nudges."""
+    """Runs every minute: morning messages, before-class nudges, deadline reminders."""
     now = datetime.now(SGT)
-    # Run each separately, so a bug in one never stops the other.
-    for check in (morning_check, nudge_check):
+    # Run each separately, so a bug in one never stops the others.
+    for check in (morning_check, nudge_check, deadline_check):
         try:
             await check(context.bot, now)
         except Exception:
             log.exception("%s failed", check.__name__)
 
 
+async def _send(bot, chat_id: int, text: str, **options) -> None:
+    """Send a reminder. If the user blocked the bot, turn their reminders off."""
+    try:
+        await bot.send_message(
+            chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True, **options
+        )
+    except Forbidden:
+        log.info("Chat %s blocked the bot; turning off their reminders", chat_id)
+        db.set_notify(chat_id, enabled=False)
+        db.set_nudge_minutes(chat_id, 0)
+    except Exception:
+        # One user's problem shouldn't stop everyone else's message.
+        log.exception("Couldn't send a reminder to chat %s", chat_id)
+
+
+# ---------- Morning message ----------
+
+
+async def morning_check(bot, now: datetime) -> None:
+    """Send the morning message to everyone whose time has come.
+
+    "now" is passed in so tests can pretend it's any time.
+    """
+    today = now.date()
+    for user in db.get_users_to_notify():
+        if not is_due(now, user.notify_time, user.last_notified):
+            continue
+
+        # Mark it done first, so a crash or error never causes a repeat message.
+        db.mark_notified(user.chat_id, today.isoformat())
+
+        sem_start = SEMESTER_START.get(user.semester)
+        if sem_start is None:
+            continue
+        todays_events = db.get_events(user.chat_id, today.isoformat())
+        has_classes = active(day_lessons(user.lessons, todays_events, today, sem_start))
+        if not has_classes and not deadlines_on(todays_events, today):
+            continue  # nothing on today (weekend, recess, before the semester...): stay quiet
+
+        text = morning_text(user.lessons, today, sem_start, todays_events)
+        await _send(bot, user.chat_id, text, reply_markup=day_buttons(today))
+
+
+# ---------- Before-class nudge ----------
+
+
 def due_nudge(
-    lessons: list[dict], now: datetime, sem_start: date, minutes: int, last_nudge: str | None
+    lessons: list[dict],
+    now: datetime,
+    sem_start: date,
+    minutes: int,
+    last_nudge: str | None,
+    day_events: list[dict] = (),
 ) -> tuple[str, list[dict]] | None:
     """Is a class starting within the next `minutes` that we haven't nudged about yet?
 
     Returns (class start like '2027-01-11T09:00', the lessons starting then), or None.
     Lessons starting at the same time (a clash) come back together, for one message.
+    Extra classes count; cancelled ones don't.
     """
-    todays = lessons_on(lessons, now.date(), sem_start)
+    todays = active(day_lessons(lessons, list(day_events), now.date(), sem_start))
     for start in sorted({lesson["startTime"] for lesson in todays}):
         key = f"{now.date().isoformat()}T{start[:2]}:{start[2:]}"
         if last_nudge is not None and key <= last_nudge:
@@ -112,57 +154,32 @@ async def nudge_check(bot, now: datetime) -> None:
         sem_start = SEMESTER_START.get(user.semester)
         if sem_start is None:
             continue
-        due = due_nudge(user.lessons, now, sem_start, user.nudge_minutes, user.last_nudge)
+        todays_events = db.get_events(user.chat_id, now.date().isoformat())
+        due = due_nudge(user.lessons, now, sem_start, user.nudge_minutes, user.last_nudge, todays_events)
         if due is None:
             continue
         key, starting = due
         db.mark_nudged(user.chat_id, key)  # mark first: never send twice
-        try:
-            await bot.send_message(
-                chat_id=user.chat_id,
-                text=nudge_text(starting, now),
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-        except Forbidden:
-            log.info("Chat %s blocked the bot; turning off their reminders", user.chat_id)
-            db.set_notify(user.chat_id, enabled=False)
-            db.set_nudge_minutes(user.chat_id, 0)
-        except Exception:
-            log.exception("Couldn't send nudge to chat %s", user.chat_id)
+        await _send(bot, user.chat_id, nudge_text(starting, now))
 
 
-async def morning_check(bot, now: datetime) -> None:
-    """The actual work, with "now" passed in so tests can pretend it's any time."""
-    today = now.date()
+# ---------- Deadline reminders ----------
 
-    for user in db.get_users_to_notify():
-        if not is_due(now, user.notify_time, user.last_notified):
+
+def deadline_text(deadline: dict, now: datetime) -> str:
+    due = events.due_at(deadline, now.tzinfo)
+    when = "today" if due.date() == now.date() else f"{due:%a} {due.day} {due:%b}"
+    return f"📝 <b>Due in {events.time_left(due, now)}</b>  ·  {when}\n" + format_deadlines([deadline])
+
+
+async def deadline_check(bot, now: datetime) -> None:
+    """Remind people 24 hours and 2 hours before each deadline they added."""
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
+    for deadline in db.get_pending_deadlines(since_date=yesterday):
+        which = events.deadline_reminder_due(deadline, now)
+        if which is None:
             continue
-
-        # Mark it done first, so a crash or error never causes a repeat message.
-        db.mark_notified(user.chat_id, today.isoformat())
-
-        sem_start = SEMESTER_START.get(user.semester)
-        if sem_start is None:
-            continue
-        if not lessons_on(user.lessons, today, sem_start):
-            continue  # no classes today (weekend, recess, before the semester...): stay quiet
-
-        text = morning_text(user.lessons, today, sem_start)
-        try:
-            await bot.send_message(
-                chat_id=user.chat_id,
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-                reply_markup=day_buttons(today),
-            )
-        except Forbidden:
-            # The user blocked the bot. Stop trying to message them.
-            log.info("Chat %s blocked the bot; turning off their reminders", user.chat_id)
-            db.set_notify(user.chat_id, enabled=False)
-            db.set_nudge_minutes(user.chat_id, 0)
-        except Exception:
-            # One user's problem shouldn't stop everyone else's message.
-            log.exception("Couldn't send morning message to chat %s", user.chat_id)
+        db.mark_deadline_reminded(deadline["id"], which)
+        if which == "2h":
+            db.mark_deadline_reminded(deadline["id"], "24h")  # too late for the 24h one now
+        await _send(bot, deadline["chat_id"], deadline_text(deadline, now))

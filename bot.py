@@ -20,6 +20,7 @@ from telegram.ext import (
     filters,
 )
 
+import addflow
 import db
 import keyboards
 import nusmods
@@ -47,6 +48,8 @@ COMMANDS = [
     BotCommand("today", "Your classes today"),
     BotCommand("tomorrow", "Your classes tomorrow"),
     BotCommand("week", "Your classes this week"),
+    BotCommand("add", "Add an extra class, deadline or cancelled class"),
+    BotCommand("events", "See or delete what you've added"),
     BotCommand("notify", "Morning message settings"),
     BotCommand("nudge", "Reminder before each class"),
     BotCommand("mymodules", "Your saved modules"),
@@ -66,6 +69,9 @@ HELP_TEXT = (
     "<b>📅 Your schedule</b>\n"
     "/today · /tomorrow · /week\n"
     "<i>Use the buttons under each message to flip between days and weeks.</i>\n\n"
+    "<b>➕ Changes and deadlines</b>\n"
+    "/add: extra class, deadline, or a cancelled class\n"
+    "/events: see or delete what you've added\n\n"
     "<b>☀️ Morning message</b>\n"
     "/notify: see your settings\n"
     "/notify 07:30: change the time\n"
@@ -112,20 +118,23 @@ def load_timetable(chat_id: int):
 # ---------- Building schedule messages (text + buttons) ----------
 
 
-def render_day(lessons: list[dict], sem_start: date, day: date):
-    return schedule.format_day(lessons, day, sem_start), keyboards.day_buttons(day)
+def render_day(chat_id: int, lessons: list[dict], sem_start: date, day: date):
+    day_events = db.get_events(chat_id, day.isoformat())
+    return schedule.format_day(lessons, day, sem_start, day_events), keyboards.day_buttons(day)
 
 
-def render_week(lessons: list[dict], sem_start: date, any_day: date):
+def render_week(chat_id: int, lessons: list[dict], sem_start: date, any_day: date):
     monday = schedule.week_monday(any_day)
-    if monday + timedelta(days=6) < sem_start:
+    sunday = monday + timedelta(days=6)
+    if sunday < sem_start and not db.get_events(chat_id, monday.isoformat(), sunday.isoformat()):
         # The semester hasn't started by then, so show the whole timetable instead.
         text = (
             f"🗓️ <b>Your timetable</b> · starts {sem_start:%a} {sem_start.day} {sem_start:%b}\n\n"
             + schedule.format_timetable(lessons)
         )
         return text, keyboards.timetable_buttons(sem_start)
-    return schedule.format_week(lessons, monday, sem_start), keyboards.week_buttons(monday)
+    week_events = db.get_events(chat_id, monday.isoformat(), sunday.isoformat())
+    return schedule.format_week(lessons, monday, sem_start, week_events), keyboards.week_buttons(monday)
 
 
 async def show_day(update: Update, day: date) -> None:
@@ -134,7 +143,7 @@ async def show_day(update: Update, day: date) -> None:
         await reply(update, loaded)
         return
     lessons, sem_start = loaded
-    await reply(update, *render_day(lessons, sem_start, day))
+    await reply(update, *render_day(update.effective_chat.id, lessons, sem_start, day))
 
 
 # ---------- Commands ----------
@@ -175,7 +184,7 @@ async def week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(update, loaded)
         return
     lessons, sem_start = loaded
-    await reply(update, *render_week(lessons, sem_start, today_sg()))
+    await reply(update, *render_week(update.effective_chat.id, lessons, sem_start, today_sg()))
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -191,10 +200,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     kind, _, value = (query.data or "").partition(":")
     day = today_sg() if value == "today" else date.fromisoformat(value)
+    chat_id = update.effective_chat.id
     if kind == "week":
-        text, markup = render_week(lessons, sem_start, day)
+        text, markup = render_week(chat_id, lessons, sem_start, day)
     else:
-        text, markup = render_day(lessons, sem_start, day)
+        text, markup = render_day(chat_id, lessons, sem_start, day)
 
     try:
         await query.edit_message_text(
@@ -395,10 +405,11 @@ async def send_test_morning(update: Update) -> None:
     if day is None:
         await reply(update, "I couldn't find any upcoming classes in your timetable.")
         return
+    day_events = db.get_events(update.effective_chat.id, day.isoformat())
     await reply(
         update,
         f"🧪 <i>Preview of your message on {day:%a} {day.day} {day:%b}:</i>\n\n"
-        + reminders.morning_text(lessons, day, sem_start),
+        + reminders.morning_text(lessons, day, sem_start, day_events),
         keyboards.day_buttons(day),
     )
 
@@ -443,6 +454,10 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Copy .env.example to .env and add your token.")
 
     app = Application.builder().token(TOKEN).post_init(set_up_profile).build()
+    # /add goes first, so while someone is mid-/add their typed answers go to it.
+    app.add_handler(addflow.add_conversation())
+    for handler in addflow.events_handlers():
+        app.add_handler(handler)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("module", module_info))
