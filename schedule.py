@@ -8,6 +8,8 @@ so a stray "<" or "&" can't break the message.
 from datetime import date, timedelta
 from html import escape
 
+from config import PUBLIC_HOLIDAYS
+
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 # An emoji and a shorter name for each lesson type, so messages are easy to scan.
@@ -55,7 +57,7 @@ def teaching_week(day: date, sem_start: date) -> tuple[str, int | None]:
 def lessons_on(lessons: list[dict], day: date, sem_start: date) -> list[dict]:
     """The lessons that actually happen on this date, earliest first."""
     _, week = teaching_week(day, sem_start)
-    if week is None:
+    if week is None or day in PUBLIC_HOLIDAYS:
         return []
     weekday = DAYS[day.weekday()]
     todays = [
@@ -182,6 +184,8 @@ def day_header(day: date, sem_start: date) -> str:
 
 def _empty_day_text(day: date, sem_start: date) -> str:
     label, week = teaching_week(day, sem_start)
+    if day in PUBLIC_HOLIDAYS:
+        return f"🎉 <i>{PUBLIC_HOLIDAYS[day]}! Public holiday, no classes.</i>"
     if label == "Before the semester":
         return f"<i>The semester hasn't started yet. Week 1 begins {sem_start:%a} {sem_start.day} {sem_start:%b}.</i>"
     if label == "Recess Week":
@@ -258,6 +262,8 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date, week_events
         section = f"<b>{DAYS[day.weekday()].upper()}</b>  ·  {day.day} {day:%b}\n"
         if days_lessons:
             section += card(days_lessons)
+        elif day in PUBLIC_HOLIDAYS:
+            section += f"<i>🎉 {PUBLIC_HOLIDAYS[day]}, no classes</i>"
         else:
             section += "<i>🌴 No classes</i>"
         if deadlines:
