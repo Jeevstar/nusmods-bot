@@ -338,7 +338,7 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(update, f"✅ Done! I'll message you at <b>{time}</b> on days you have classes.")
     else:
         enabled, time = settings
-        status = f"🔔 <b>On</b>, at <b>{time}</b>" if enabled else "🔕 <b>Off</b>"
+        status = f"✅ <b>On</b>, at {time} on days you have classes" if enabled else "🔕 <b>Off</b>"
         await reply(
             update,
             f"☀️ <b>Morning message</b>\n{status}\n\n"
@@ -374,7 +374,7 @@ async def nudge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         db.set_nudge_minutes(chat_id, int(arg))
         await reply(update, f"✅ Done! I'll remind you <b>{int(arg)} min</b> before each class.")
     else:
-        status = f"⏰ <b>On</b>, <b>{minutes} min</b> before each class" if minutes else "🔕 <b>Off</b>"
+        status = f"✅ <b>On</b>, {minutes} min before each class" if minutes else "🔕 <b>Off</b>"
         await reply(
             update,
             f"⏰ <b>Before-class reminder</b>\n{status}\n\n"
