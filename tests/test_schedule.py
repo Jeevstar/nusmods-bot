@@ -80,6 +80,7 @@ def test_format_timetable_groups_by_day_and_notes_weeks():
         "✏️ <b>CS1010</b> Tutorial",
         f"<b>10:00 – 12:00</b>  ·  {COM1}",
         "<i>Weeks 3–5</i></blockquote>",
+        "",
         "<b>TUESDAY</b>",
         "<blockquote>✏️ <b>MA1521</b> Tutorial",
         "<b>14:00 – 15:00</b>",

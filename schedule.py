@@ -166,7 +166,9 @@ def format_timetable(lessons: list[dict]) -> str:
         if not days_lessons:
             continue
         parts.append(f"<b>{weekday.upper()}</b>\n{card(days_lessons, weeks_note=True)}")
-    return "\n".join(parts) if parts else "No lessons found in your timetable."
+    # A blank line between days. (Telegram drops a single line break right after
+    # a quote block, so a plain "\n" would glue the next heading onto the card.)
+    return "\n\n".join(parts) if parts else "No lessons found in your timetable."
 
 
 def week_monday(any_day: date) -> date:
@@ -178,7 +180,7 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
     monday = week_monday(any_day)
     friday = monday + timedelta(days=4)
     label, _ = teaching_week(monday, sem_start)
-    header = f"🗓️ <b>{label}</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}\n"
+    header = f"🗓️ <b>{label}</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}"
 
     parts = [header]
     for offset in range(7):
@@ -190,5 +192,5 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
         if days_lessons:
             parts.append(f"{title}\n{card(days_lessons)}")
         else:
-            parts.append(f"{title}\n<i>🌴 No classes</i>\n")
-    return "\n".join(parts)
+            parts.append(f"{title}\n<i>🌴 No classes</i>")
+    return "\n\n".join(parts)  # blank line between days (see format_timetable)
