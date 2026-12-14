@@ -212,6 +212,8 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if arg == "off":
         db.set_notify(chat_id, enabled=False)
         await update.message.reply_text("Morning messages are off. Turn them back on with /notify on.")
+    elif arg == "test":
+        await send_test_morning(update)
     elif arg == "on":
         db.set_notify(chat_id, enabled=True)
         await update.message.reply_text(f"Morning messages are on, at {settings[1]} on days you have classes.")
@@ -227,8 +229,25 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         status = f"on, at {time}" if enabled else "off"
         await update.message.reply_text(
             f"Morning messages are {status}.\n\n"
-            "/notify 07:30 - change the time\n/notify off - turn off\n/notify on - turn on"
+            "/notify 07:30 - change the time\n/notify off - turn off\n/notify on - turn on\n"
+            "/notify test - see a sample message now"
         )
+
+
+async def send_test_morning(update: Update) -> None:
+    """Send the morning message for the user's next day with classes, right now."""
+    saved = await _saved_timetable(update)
+    if not saved:
+        return
+    lessons, sem_start = saved
+    day = reminders.next_class_day(lessons, today_sg(), sem_start)
+    if day is None:
+        await update.message.reply_text("I couldn't find any upcoming classes in your timetable.")
+        return
+    await update.message.reply_text(
+        f"🧪 Test: this is what you'll get on {day:%a %d %b}:\n\n"
+        + reminders.morning_text(lessons, day, sem_start)
+    )
 
 
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

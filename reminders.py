@@ -1,7 +1,7 @@
 """The daily morning message: "here are your classes today"."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from telegram.error import Forbidden
 from telegram.ext import ContextTypes
@@ -46,6 +46,21 @@ def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
     return scheduled <= now < scheduled + CATCH_UP
 
 
+def morning_text(lessons: list[dict], day: date, sem_start: date) -> str:
+    """The morning message itself. Used by the real 8am job and by /notify test."""
+    return "☀️ Good morning! Here are your classes today:\n\n" + format_day(lessons, day, sem_start)
+
+
+def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date | None:
+    """The first day on or after from_day (and the semester start) that has classes."""
+    day = max(from_day, sem_start)
+    for _ in range(120):  # a semester is about 17 weeks
+        if lessons_on(lessons, day, sem_start):
+            return day
+        day += timedelta(days=1)
+    return None
+
+
 async def send_morning_messages(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Runs every minute. Sends today's classes to everyone whose time has come."""
     await morning_check(context.bot, datetime.now(SGT))
@@ -68,9 +83,7 @@ async def morning_check(bot, now: datetime) -> None:
         if not lessons_on(user.lessons, today, sem_start):
             continue  # no classes today (weekend, recess, before the semester...): stay quiet
 
-        text = "☀️ Good morning! Here are your classes today:\n\n" + format_day(
-            user.lessons, today, sem_start
-        )
+        text = morning_text(user.lessons, today, sem_start)
         try:
             await bot.send_message(chat_id=user.chat_id, text=text)
         except Forbidden:

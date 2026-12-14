@@ -101,6 +101,15 @@ def test_respects_off_and_custom_time(temp_db):
     assert [chat_id for chat_id, _ in bot.sent] == [2]
 
 
+def test_next_class_day():
+    sem_start = date(2027, 1, 11)
+    lessons = [MONDAY_LECTURE]
+    assert reminders.next_class_day(lessons, date(2026, 12, 14), sem_start) == date(2027, 1, 11)  # before sem
+    assert reminders.next_class_day(lessons, date(2027, 1, 12), sem_start) == date(2027, 1, 18)  # next Monday
+    assert reminders.next_class_day(lessons, date(2027, 2, 16), sem_start) == date(2027, 3, 1)  # skips recess
+    assert reminders.next_class_day([], date(2027, 1, 11), sem_start) is None
+
+
 def test_blocked_user_gets_turned_off_and_others_still_get_theirs(temp_db):
     db.save_timetable(1, 2, [MONDAY_LECTURE])
     db.save_timetable(2, 2, [MONDAY_LECTURE])
