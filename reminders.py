@@ -8,7 +8,8 @@ from telegram.ext import ContextTypes
 
 import db
 from config import SEMESTER_START, SGT
-from schedule import format_day, lessons_on
+from keyboards import day_buttons
+from schedule import format_day, lessons_on, summary_line
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +49,11 @@ def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
 
 def morning_text(lessons: list[dict], day: date, sem_start: date) -> str:
     """The morning message itself. Used by the real 8am job and by /notify test."""
-    return "☀️ Good morning! Here are your classes today:\n\n" + format_day(lessons, day, sem_start)
+    todays = lessons_on(lessons, day, sem_start)
+    greeting = "☀️ <b>Good morning!</b>"
+    if todays:
+        greeting += " " + summary_line(todays)
+    return greeting + "\n\n" + format_day(lessons, day, sem_start)
 
 
 def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date | None:
@@ -85,7 +90,13 @@ async def morning_check(bot, now: datetime) -> None:
 
         text = morning_text(user.lessons, today, sem_start)
         try:
-            await bot.send_message(chat_id=user.chat_id, text=text)
+            await bot.send_message(
+                chat_id=user.chat_id,
+                text=text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=day_buttons(today),
+            )
         except Forbidden:
             # The user blocked the bot. Stop trying to message them.
             log.info("Chat %s blocked the bot; turning off their morning message", user.chat_id)

@@ -49,7 +49,7 @@ class FakeBot:
         self.sent = []
         self.blocked = set(blocked)
 
-    async def send_message(self, chat_id, text):
+    async def send_message(self, chat_id, text, **options):
         if chat_id in self.blocked:
             raise Forbidden("bot was blocked by the user")
         self.sent.append((chat_id, text))
@@ -77,7 +77,8 @@ def test_sends_once_on_a_day_with_classes(temp_db):
     assert len(bot.sent) == 1
     chat_id, text = bot.sent[0]
     assert chat_id == 1
-    assert "Good morning" in text and "MA1521 Lecture" in text
+    assert "Good morning" in text and "<b>MA1521</b> Lecture" in text
+    assert "<b>1 class</b> today, first at <b>08:00</b>" in text
 
 
 def test_quiet_on_days_without_classes(temp_db):

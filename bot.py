@@ -1,15 +1,27 @@
 """Unofficial NUSMods Telegram bot (not affiliated with NUS or NUSMods)."""
 
+import asyncio
 import logging
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from html import escape
 
 from dotenv import load_dotenv
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram.constants import ParseMode
+from telegram.error import BadRequest
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 import db
+import keyboards
 import nusmods
 import reminders
 import schedule
@@ -30,63 +42,191 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
 
+# The list shown when a user types "/" in the chat.
+COMMANDS = [
+    BotCommand("today", "Your classes today"),
+    BotCommand("tomorrow", "Your classes tomorrow"),
+    BotCommand("week", "Your classes this week"),
+    BotCommand("notify", "Morning message settings"),
+    BotCommand("mymodules", "Your saved modules"),
+    BotCommand("module", "Look up a module, e.g. /module CS1010"),
+    BotCommand("import", "Save your timetable from a NUSMods link"),
+    BotCommand("help", "What I can do"),
+    BotCommand("clear", "Delete your saved data"),
+]
+
+HOW_TO_IMPORT = (
+    "1️⃣ Open <a href=\"https://nusmods.com/timetable/sem-2\">NUSMods</a> and plan your timetable\n"
+    "2️⃣ Tap <b>Share/Sync</b> → <b>Copy link</b>\n"
+    "3️⃣ Paste the link here"
+)
+
 HELP_TEXT = (
-    "Here's what I can do:\n\n"
-    "/import <link> - save your timetable from a NUSMods share link\n"
-    "/today - your lessons today\n"
-    "/tomorrow - your lessons tomorrow\n"
-    "/week - your lessons this week\n"
-    "/mymodules - the modules I have saved for you\n"
-    "/notify - morning message settings (e.g. /notify 07:30, /notify off)\n"
-    "/module CS1010 - info about any module\n"
-    "/clear - delete everything I saved about you\n\n"
-    "To get your link: open nusmods.com → Timetable → Share/Sync → Copy link. "
-    "You can also just paste the link here without /import."
+    "<b>📅 Your schedule</b>\n"
+    "/today · /tomorrow · /week\n"
+    "<i>Use the buttons under each message to flip between days and weeks.</i>\n\n"
+    "<b>☀️ Morning message</b>\n"
+    "/notify: see your settings\n"
+    "/notify 07:30: change the time\n"
+    "/notify off · /notify on\n"
+    "/notify test: preview it now\n\n"
+    "<b>📚 Modules</b>\n"
+    "/mymodules: your saved modules\n"
+    "/module CS1010: look up any module\n\n"
+    "<b>⚙️ Setup</b>\n"
+    "Paste your NUSMods link any time to update your timetable.\n"
+    "/clear: delete everything I saved about you\n\n"
+    "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>"
 )
 
 
-def today_sg():
+def today_sg() -> date:
     """Today's date in Singapore, wherever the bot is running."""
     return datetime.now(SGT).date()
 
 
+async def reply(update: Update, text: str, markup=None) -> Message:
+    """Send an HTML message (bold, links...) without big link previews."""
+    return await update.effective_message.reply_text(
+        text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup
+    )
+
+
+def load_timetable(chat_id: int):
+    """(lessons, sem_start), or a message explaining what's missing."""
+    saved = db.get_timetable(chat_id)
+    if saved is None:
+        return "I don't have your timetable yet. Here's how to add it:\n\n" + HOW_TO_IMPORT
+    semester, lessons = saved
+    sem_start = SEMESTER_START.get(semester)
+    if sem_start is None:
+        return "I don't know the dates for that semester yet."
+    return lessons, sem_start
+
+
+# ---------- Building schedule messages (text + buttons) ----------
+
+
+def render_day(lessons: list[dict], sem_start: date, day: date):
+    return schedule.format_day(lessons, day, sem_start), keyboards.day_buttons(day)
+
+
+def render_week(lessons: list[dict], sem_start: date, any_day: date):
+    monday = schedule.week_monday(any_day)
+    if monday + timedelta(days=6) < sem_start:
+        # The semester hasn't started by then, so show the whole timetable instead.
+        text = (
+            f"🗓️ <b>Your timetable</b> · starts {sem_start:%a} {sem_start.day} {sem_start:%b}\n\n"
+            + schedule.format_timetable(lessons)
+        )
+        return text, keyboards.timetable_buttons(sem_start)
+    return schedule.format_week(lessons, monday, sem_start), keyboards.week_buttons(monday)
+
+
+async def show_day(update: Update, day: date) -> None:
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await reply(update, loaded)
+        return
+    lessons, sem_start = loaded
+    await reply(update, *render_day(lessons, sem_start, day))
+
+
+# ---------- Commands ----------
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    name = update.effective_user.first_name
-    await update.message.reply_text(
-        f"Hi {name}! I'm an unofficial NUSMods bot.\n"
-        "Send me your NUSMods timetable link and I'll tell you your classes each day.\n\n"
-        + HELP_TEXT
+    name = escape(update.effective_user.first_name or "there")
+    if db.get_timetable(update.effective_chat.id) is not None:
+        await reply(update, f"👋 <b>Welcome back, {name}!</b>")
+        await show_day(update, today_sg())
+        return
+    await reply(
+        update,
+        f"👋 <b>Hi {name}!</b>\n\n"
+        "I send NUS students their classes every morning, so you never have to dig through "
+        "NUSMods to find where your next tutorial is.\n\n"
+        "<b>Set up in 30 seconds:</b>\n"
+        f"{HOW_TO_IMPORT}\n\n"
+        "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>",
     )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(HELP_TEXT)
+    await reply(update, HELP_TEXT)
+
+
+async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await show_day(update, today_sg())
+
+
+async def tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await show_day(update, today_sg() + timedelta(days=1))
+
+
+async def week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await reply(update, loaded)
+        return
+    lessons, sem_start = loaded
+    await reply(update, *render_week(lessons, sem_start, today_sg()))
+
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A schedule button was tapped: edit the message to show that day or week."""
+    query = update.callback_query
+    await query.answer()  # stops the button's loading spinner
+
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await query.edit_message_text(loaded, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        return
+    lessons, sem_start = loaded
+
+    kind, _, value = (query.data or "").partition(":")
+    day = today_sg() if value == "today" else date.fromisoformat(value)
+    if kind == "week":
+        text, markup = render_week(lessons, sem_start, day)
+    else:
+        text, markup = render_day(lessons, sem_start, day)
+
+    try:
+        await query.edit_message_text(
+            text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup
+        )
+    except BadRequest as error:
+        # Tapping "Today" while already on today: nothing changed, which is fine.
+        if "not modified" not in str(error).lower():
+            raise
 
 
 async def module_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/module CS1010 → title, credits, faculty and exam dates."""
+    """/module CS1010 → title, units, faculty and exam dates."""
     if not context.args:
-        await update.message.reply_text("Which module? For example: /module CS1010")
+        await reply(update, "Which module? For example: /module CS1010")
         return
     code = context.args[0].upper()
     try:
         module = await nusmods.fetch_module(code)
     except nusmods.ModuleNotFound:
-        await update.message.reply_text(f"I couldn't find {code} on NUSMods this year.")
+        await reply(update, f"🤔 I couldn't find <b>{escape(code)}</b> on NUSMods this year.")
         return
 
     lines = [
-        f"{module['moduleCode']} {module['title']}",
-        f"{module['moduleCredit']} Units · {module.get('faculty', '')}",
+        f"📘 <b>{escape(module['moduleCode'])}</b> {escape(module['title'])}",
+        f"{escape(str(module['moduleCredit']))} Units · {escape(module.get('faculty', ''))}",
+        "",
+        "📝 <b>Final exams</b>",
     ]
     for sem in module.get("semesterData", []):
         if sem.get("examDate"):
             exam = datetime.fromisoformat(sem["examDate"].replace("Z", "+00:00")).astimezone(SGT)
-            lines.append(f"Sem {sem['semester']} exam: {exam:%a %d %b %Y, %I:%M %p}")
+            lines.append(f"Sem {sem['semester']}: {exam:%a} {exam.day} {exam:%b %Y}, {exam:%I:%M %p}")
         else:
             lines.append(f"Sem {sem['semester']}: no final exam")
-    lines.append(f"https://nusmods.com/courses/{module['moduleCode']}")
-    await update.message.reply_text("\n".join(lines))
+    lines += ["", f'<a href="https://nusmods.com/courses/{escape(module["moduleCode"])}">View on NUSMods →</a>']
+    await reply(update, "\n".join(lines))
 
 
 async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -94,167 +234,135 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     # Find the link anywhere in the message, e.g. "here's mine: https://nusmods.com/..."
     match = re.search(r"\S*nusmods\.\S+", update.message.text or "")
     if not match:
-        await update.message.reply_text(
-            "Send it like this: /import <your NUSMods share link>\n"
-            "Get it from nusmods.com → Timetable → Share/Sync → Copy link."
-        )
+        await reply(update, "Paste your NUSMods share link here:\n\n" + HOW_TO_IMPORT)
         return
     link = match.group(0)
     if not link.startswith("http"):
         link = "https://" + link
 
-    await update.message.reply_text("Reading your timetable…")
+    status = await reply(update, "⏳ Reading your timetable…")
     try:
         semester, lessons, not_found = await nusmods.build_timetable(link)
     except nusmods.BadShareLink as error:
-        await update.message.reply_text(
-            f"{error}\nIt should look like https://nusmods.com/timetable/sem-2/share?..."
+        await status.edit_text(
+            f"😕 {escape(str(error))}\n\nIt should look like "
+            "<code>https://nusmods.com/timetable/sem-2/share?...</code>",
+            parse_mode=ParseMode.HTML,
         )
         return
 
     if not lessons:
-        await update.message.reply_text(
-            "I couldn't find any classes in that link. Did you pick your lesson slots on NUSMods?"
+        await status.edit_text(
+            "😕 I couldn't find any classes in that link. Did you pick your lesson slots on NUSMods?"
         )
         return
 
-    db.save_timetable(update.effective_chat.id, semester, lessons)
+    chat_id = update.effective_chat.id
+    db.save_timetable(chat_id, semester, lessons)
     modules = sorted({lesson["module"] for lesson in lessons})
-    enabled, time = db.get_notify_settings(update.effective_chat.id)
-    morning = (
-        f"I'll message you at {time} on days you have classes (change with /notify)."
-        if enabled
-        else "Morning messages are off (turn on with /notify on)."
+    enabled, time = db.get_notify_settings(chat_id)
+
+    text = (
+        f"✅ <b>Timetable saved!</b>\n"
+        f"Semester {semester} · {len(modules)} modules\n"
+        f"{' · '.join(f'<b>{escape(m)}</b>' for m in modules)}\n\n"
     )
-    reply = (
-        f"Saved! Sem {semester}: {', '.join(modules)} ({len(lessons)} lesson slots).\n"
-        f"Try /today or /week.\n\n{morning}"
-    )
+    if enabled:
+        text += f"☀️ I'll message you at <b>{time}</b> on days you have classes. Change it with /notify."
+    else:
+        text += "🔕 Morning messages are off. Turn them on with /notify on."
     if not_found:
-        reply += f"\n\nI couldn't find these on NUSMods: {', '.join(not_found)}"
-    await update.message.reply_text(reply)
+        text += f"\n\n⚠️ Couldn't find these on NUSMods: {escape(', '.join(not_found))}"
 
-
-async def _saved_timetable(update: Update):
-    """Get the user's saved timetable, or tell them to import one first."""
-    saved = db.get_timetable(update.effective_chat.id)
-    if saved is None:
-        await update.message.reply_text(
-            "I don't have your timetable yet. Paste your NUSMods share link here first."
-        )
-        return None
-    semester, lessons = saved
-    sem_start = SEMESTER_START.get(semester)
-    if sem_start is None:
-        await update.message.reply_text("I don't know the dates for that semester yet.")
-        return None
-    return lessons, sem_start
-
-
-def _starts_note(sem_start) -> str:
-    return f"The semester starts on {sem_start:%a %d %b}. /week shows your full timetable."
-
-
-async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    saved = await _saved_timetable(update)
-    if saved:
-        lessons, sem_start = saved
-        reply = schedule.format_day(lessons, today_sg(), sem_start)
-        if today_sg() < sem_start:
-            reply += "\n\n" + _starts_note(sem_start)
-        await update.message.reply_text(reply)
-
-
-async def tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    saved = await _saved_timetable(update)
-    if saved:
-        lessons, sem_start = saved
-        day = today_sg() + timedelta(days=1)
-        reply = schedule.format_day(lessons, day, sem_start)
-        if day < sem_start:
-            reply += "\n\n" + _starts_note(sem_start)
-        await update.message.reply_text(reply)
-
-
-async def week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    saved = await _saved_timetable(update)
-    if saved:
-        lessons, sem_start = saved
-        if today_sg() < sem_start:
-            # No "this week" yet, so show the whole timetable instead of empty days.
-            await update.message.reply_text(
-                f"Your timetable (semester starts {sem_start:%a %d %b}):\n\n"
-                + schedule.format_timetable(lessons)
-            )
-        else:
-            await update.message.reply_text(schedule.format_week(lessons, today_sg(), sem_start))
+    buttons = InlineKeyboardMarkup(
+        [[
+            InlineKeyboardButton("📅 Today", callback_data="day:today"),
+            InlineKeyboardButton("🗓️ My week", callback_data="week:today"),
+        ]]
+    )
+    await status.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=buttons)
 
 
 async def my_modules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    saved = await _saved_timetable(update)
-    if saved:
-        lessons, _ = saved
-        modules = sorted({lesson["module"] for lesson in lessons})
-        await update.message.reply_text("Your modules:\n" + "\n".join(modules))
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await reply(update, loaded)
+        return
+    lessons, _ = loaded
+    codes = sorted({lesson["module"] for lesson in lessons})
+    # Look up titles (usually already cached from the import, so this is quick).
+    modules = await asyncio.gather(*(nusmods.fetch_module(c) for c in codes), return_exceptions=True)
+    lines = ["📚 <b>Your modules</b>", ""]
+    for code, module in zip(codes, modules):
+        if isinstance(module, dict):
+            lines.append(f"• <b>{escape(code)}</b> {escape(module['title'])} ({module['moduleCredit']} Units)")
+        else:
+            lines.append(f"• <b>{escape(code)}</b>")
+    lines += ["", "<i>Paste a new NUSMods link any time to update.</i>"]
+    await reply(update, "\n".join(lines))
 
 
 async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/notify (show settings), /notify on, /notify off, /notify 07:30"""
+    """/notify (show settings), /notify on, /notify off, /notify 07:30, /notify test"""
     chat_id = update.effective_chat.id
     settings = db.get_notify_settings(chat_id)
     if settings is None:
-        await update.message.reply_text(
-            "Import your timetable first (paste your NUSMods share link), then I can message you each morning."
-        )
+        await reply(update, "Add your timetable first, then I can message you each morning:\n\n" + HOW_TO_IMPORT)
         return
 
     arg = context.args[0].lower() if context.args else ""
     if arg == "off":
         db.set_notify(chat_id, enabled=False)
-        await update.message.reply_text("Morning messages are off. Turn them back on with /notify on.")
+        await reply(update, "🔕 Morning messages are <b>off</b>. Turn them back on with /notify on.")
     elif arg == "test":
         await send_test_morning(update)
     elif arg == "on":
         db.set_notify(chat_id, enabled=True)
-        await update.message.reply_text(f"Morning messages are on, at {settings[1]} on days you have classes.")
+        await reply(update, f"🔔 Morning messages are <b>on</b>, at <b>{settings[1]}</b> on days you have classes.")
     elif arg:
         time = reminders.parse_time(arg)
         if time is None:
-            await update.message.reply_text("I didn't get that time. Use 24-hour format, like /notify 07:30")
+            await reply(update, "🤔 I didn't get that time. Use 24-hour format, like <code>/notify 07:30</code>")
             return
         db.set_notify(chat_id, enabled=True, time=time)
-        await update.message.reply_text(f"Done. I'll message you at {time} on days you have classes.")
+        await reply(update, f"✅ Done! I'll message you at <b>{time}</b> on days you have classes.")
     else:
         enabled, time = settings
-        status = f"on, at {time}" if enabled else "off"
-        await update.message.reply_text(
-            f"Morning messages are {status}.\n\n"
-            "/notify 07:30 - change the time\n/notify off - turn off\n/notify on - turn on\n"
-            "/notify test - see a sample message now"
+        status = f"🔔 <b>On</b>, at <b>{time}</b>" if enabled else "🔕 <b>Off</b>"
+        await reply(
+            update,
+            f"☀️ <b>Morning message</b>\n{status}\n\n"
+            "<code>/notify 07:30</code>: change the time\n"
+            "<code>/notify off</code>: turn off\n"
+            "<code>/notify on</code>: turn on\n"
+            "<code>/notify test</code>: preview it now",
         )
 
 
 async def send_test_morning(update: Update) -> None:
     """Send the morning message for the user's next day with classes, right now."""
-    saved = await _saved_timetable(update)
-    if not saved:
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await reply(update, loaded)
         return
-    lessons, sem_start = saved
+    lessons, sem_start = loaded
     day = reminders.next_class_day(lessons, today_sg(), sem_start)
     if day is None:
-        await update.message.reply_text("I couldn't find any upcoming classes in your timetable.")
+        await reply(update, "I couldn't find any upcoming classes in your timetable.")
         return
-    await update.message.reply_text(
-        f"🧪 Test: this is what you'll get on {day:%a %d %b}:\n\n"
-        + reminders.morning_text(lessons, day, sem_start)
+    await reply(
+        update,
+        f"🧪 <i>Preview of your message on {day:%a} {day.day} {day:%b}:</i>\n\n"
+        + reminders.morning_text(lessons, day, sem_start),
+        keyboards.day_buttons(day),
     )
 
 
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if db.delete_user(update.effective_chat.id):
-        await update.message.reply_text("Done. I've deleted your saved timetable.")
+        await reply(update, "🗑️ Done. I've deleted your saved timetable and settings.")
     else:
-        await update.message.reply_text("I didn't have anything saved for you.")
+        await reply(update, "I didn't have anything saved for you.")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -262,15 +370,33 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("Error while handling an update", exc_info=context.error)
     if isinstance(update, Update) and update.effective_message:
         await update.effective_message.reply_text(
-            "Sorry, something went wrong on my side (NUSMods may be down). Please try again later."
+            "😵 Sorry, something went wrong on my side (NUSMods may be down). Please try again later."
         )
+
+
+async def set_up_profile(app: Application) -> None:
+    """Runs once at startup: the "/" command menu and the bot's profile text."""
+    await app.bot.set_my_commands(COMMANDS)
+    # Shown on the bot's profile and in search results (max 120 characters).
+    await app.bot.set_my_short_description(
+        "Your NUS classes every morning. Unofficial, built on NUSMods."
+    )
+    # Shown in an empty chat before the user taps Start (max 512 characters).
+    await app.bot.set_my_description(
+        "👋 I send NUS students their classes every morning.\n\n"
+        "📅 Today's classes, times and venues\n"
+        "🗓️ Your whole week at a glance\n"
+        "☀️ A morning message on days you have classes\n\n"
+        "Just paste your NUSMods timetable link to start.\n\n"
+        "Unofficial. Not affiliated with NUS or NUSMods."
+    )
 
 
 def main() -> None:
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Copy .env.example to .env and add your token.")
 
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(set_up_profile).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("module", module_info))
@@ -281,6 +407,7 @@ def main() -> None:
     app.add_handler(CommandHandler("mymodules", my_modules))
     app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CommandHandler("clear", clear))
+    app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(day|week):"))
     # A plain message containing a NUSMods timetable link counts as /import.
     app.add_handler(
         MessageHandler(filters.TEXT & filters.Regex(r"nusmods\.com/timetable/"), import_timetable)

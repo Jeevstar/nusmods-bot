@@ -2,7 +2,14 @@ from datetime import date
 
 import pytest
 
-from schedule import format_day, format_timetable, lessons_on, teaching_week
+from schedule import (
+    format_day,
+    format_timetable,
+    format_week,
+    lessons_on,
+    summary_line,
+    teaching_week,
+)
 
 SEM_START = date(2027, 1, 11)  # a Monday
 
@@ -47,25 +54,72 @@ def test_no_lessons_during_recess():
     assert lessons_on(LESSONS, date(2027, 2, 22), SEM_START) == []
 
 
+LT27 = '📍 <a href="https://nusmods.com/venues/LT27">LT27</a>'
+COM1 = '📍 <a href="https://nusmods.com/venues/COM1-B108">COM1-B108</a>'
+
+
 def test_format_day():
     text = format_day(LESSONS, date(2027, 1, 25), SEM_START)
     assert text.splitlines() == [
-        "Monday 25 Jan (Week 3)",
-        "08:00-10:00  MA1521 Lecture [1] @ LT27",
-        "10:00-12:00  CS1010 Tutorial [01] @ COM1-B108",
+        "📅 <b>Monday, 25 Jan</b> · Week 3",
+        "",
+        "<b>08:00–10:00</b>  🎓 <b>MA1521</b> Lecture [1]",
+        f"      {LT27}",
+        "",
+        "<b>10:00–12:00</b>  ✏️ <b>CS1010</b> Tutorial [01]",
+        f"      {COM1}",
     ]
 
 
 def test_format_timetable_groups_by_day_and_notes_weeks():
     assert format_timetable(LESSONS).splitlines() == [
-        "Monday",
-        "08:00-10:00  MA1521 Lecture [1] @ LT27",
-        "10:00-12:00  CS1010 Tutorial [01] @ COM1-B108 (Weeks 3-5)",
+        "<b>Monday</b>",
+        "<b>08:00–10:00</b>  🎓 <b>MA1521</b> Lecture [1]",
+        f"      {LT27}",
+        "<b>10:00–12:00</b>  ✏️ <b>CS1010</b> Tutorial [01]",
+        f"      {COM1} · <i>Weeks 3-5</i>",
         "",
-        "Tuesday",
-        "14:00-15:00  MA1521 Tutorial [3] (Weeks 1-3)",
+        "<b>Tuesday</b>",
+        "<b>14:00–15:00</b>  ✏️ <b>MA1521</b> Tutorial [3]",
+        "      <i>Weeks 1-3</i>",
     ]
 
 
-def test_format_day_with_no_lessons():
-    assert "No lessons" in format_day(LESSONS, date(2027, 1, 13), SEM_START)  # a Wednesday
+@pytest.mark.parametrize(
+    "day, expected",
+    [
+        (date(2027, 1, 13), "free day"),  # a Wednesday with no classes
+        (date(2027, 1, 16), "Weekend"),
+        (date(2027, 2, 24), "Recess Week"),
+        (date(2027, 4, 20), "Reading Week"),
+        (date(2027, 4, 28), "Exam period"),
+        (date(2026, 12, 14), "hasn't started"),
+    ],
+)
+def test_format_day_with_no_lessons(day, expected):
+    assert expected in format_day(LESSONS, day, SEM_START)
+
+
+def test_odd_and_even_week_notes():
+    odd = dict(LESSONS[0], weeks=[3, 5, 7, 9, 11])
+    even = dict(LESSONS[0], weeks=[4, 6, 8, 10, 12])
+    assert "Odd weeks" in format_timetable([odd])
+    assert "Even weeks" in format_timetable([even])
+
+
+def test_html_in_venue_is_escaped():
+    lesson = dict(LESSONS[1], venue="<script>")
+    text = format_day([lesson], date(2027, 1, 25), SEM_START)
+    assert "<script>" not in text and "&lt;script&gt;" in text
+
+
+def test_format_week_header_and_free_days():
+    text = format_week(LESSONS, date(2027, 1, 27), SEM_START)  # a Wednesday in Week 3
+    assert text.startswith("🗓️ <b>Week 3</b> · 25 Jan – 29 Jan")
+    assert "<b>Wed 27 Jan</b>\n<i>No classes</i>" in text
+    assert "Sat" not in text  # empty weekend skipped
+
+
+def test_summary_line():
+    assert summary_line(LESSONS[:1]) == "You have <b>1 class</b> today, first at <b>10:00</b>."
+    assert "<b>2 classes</b>" in summary_line(LESSONS[1:])

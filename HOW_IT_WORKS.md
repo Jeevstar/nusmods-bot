@@ -27,6 +27,7 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `schedule.py` | Teaching weeks and formatting | Pure functions: same input, same output, no internet. That's why they're easy to test |
 | `db.py` | SQLite storage | **Upsert**: `INSERT ... ON CONFLICT DO UPDATE` saves a new user or replaces an existing one in one query |
 | `reminders.py` | The daily morning message | A **job** runs every minute and asks "whose time has come?" |
+| `keyboards.py` | The ◀ / ▶ buttons under messages | **Callback data**: each button carries a short string like `day:2027-01-12`; when tapped, `on_button` edits the message in place |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
 | `tests/` | Automated checks (`pytest`) | Each test sets up input, runs one function, checks the output |
 
@@ -70,6 +71,15 @@ A small migration in `db.py`: on connect, `PRAGMA table_info` lists the existing
 
 **How do you test something that depends on the time and on Telegram?**
 `morning_check(bot, now)` takes the time and the bot as inputs. Tests pass in a fake time (e.g. Monday 08:00) and a `FakeBot` that records messages instead of sending them. This is called *dependency injection*.
+
+**Why edit the message when a button is tapped, instead of sending a new one?**
+Flipping through a week would otherwise flood the chat with messages. Editing keeps it to one message that changes, like a mini app.
+
+**Why does the "Today" button say `day:today` instead of a date?**
+It's worked out when tapped. A button on last Monday's message should still jump to the real today, not last Monday.
+
+**Why `html.escape` everywhere?**
+Messages use Telegram's HTML formatting. If a venue name contained `<` or `&`, it would break the message (or inject formatting). Escaping turns them into safe text. There's a test for this.
 
 **What happens when something breaks?**
 `on_error` in `bot.py` logs the error and tells the user to try again later, instead of the bot going silent.

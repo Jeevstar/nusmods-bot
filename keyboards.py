@@ -1,0 +1,52 @@
+"""The tappable buttons under schedule messages.
+
+Each button carries a short "callback_data" string. When it's tapped, Telegram
+sends that string back to the bot (see on_button in bot.py), and the bot edits
+the message to show the new day or week.
+
+  day:2027-01-12   → show that day
+  day:today        → show today (worked out when tapped, so old messages still work)
+  week:2027-01-11  → show the week starting that Monday
+  week:today       → show this week
+"""
+
+from datetime import date, timedelta
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+
+def day_buttons(day: date) -> InlineKeyboardMarkup:
+    prev_day = day - timedelta(days=1)
+    next_day = day + timedelta(days=1)
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(f"◀ {prev_day:%a}", callback_data=f"day:{prev_day.isoformat()}"),
+                InlineKeyboardButton("Today", callback_data="day:today"),
+                InlineKeyboardButton(f"{next_day:%a} ▶", callback_data=f"day:{next_day.isoformat()}"),
+            ],
+            [InlineKeyboardButton("🗓️ Whole week", callback_data=f"week:{day.isoformat()}")],
+        ]
+    )
+
+
+def week_buttons(monday: date) -> InlineKeyboardMarkup:
+    prev_week = monday - timedelta(days=7)
+    next_week = monday + timedelta(days=7)
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("◀ Prev week", callback_data=f"week:{prev_week.isoformat()}"),
+                InlineKeyboardButton("This week", callback_data="week:today"),
+                InlineKeyboardButton("Next week ▶", callback_data=f"week:{next_week.isoformat()}"),
+            ],
+            [InlineKeyboardButton("📅 Today", callback_data="day:today")],
+        ]
+    )
+
+
+def timetable_buttons(sem_start: date) -> InlineKeyboardMarkup:
+    """Under the full timetable shown before the semester: jump into Week 1."""
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🗓️ See Week 1", callback_data=f"week:{sem_start.isoformat()}")]]
+    )
