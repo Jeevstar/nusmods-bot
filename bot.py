@@ -138,11 +138,18 @@ async def _saved_timetable(update: Update):
     return lessons, sem_start
 
 
+def _starts_note(sem_start) -> str:
+    return f"The semester starts on {sem_start:%a %d %b}. /week shows your full timetable."
+
+
 async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     saved = await _saved_timetable(update)
     if saved:
         lessons, sem_start = saved
-        await update.message.reply_text(schedule.format_day(lessons, today_sg(), sem_start))
+        reply = schedule.format_day(lessons, today_sg(), sem_start)
+        if today_sg() < sem_start:
+            reply += "\n\n" + _starts_note(sem_start)
+        await update.message.reply_text(reply)
 
 
 async def tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -150,14 +157,24 @@ async def tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if saved:
         lessons, sem_start = saved
         day = today_sg() + timedelta(days=1)
-        await update.message.reply_text(schedule.format_day(lessons, day, sem_start))
+        reply = schedule.format_day(lessons, day, sem_start)
+        if day < sem_start:
+            reply += "\n\n" + _starts_note(sem_start)
+        await update.message.reply_text(reply)
 
 
 async def week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     saved = await _saved_timetable(update)
     if saved:
         lessons, sem_start = saved
-        await update.message.reply_text(schedule.format_week(lessons, today_sg(), sem_start))
+        if today_sg() < sem_start:
+            # No "this week" yet, so show the whole timetable instead of empty days.
+            await update.message.reply_text(
+                f"Your timetable (semester starts {sem_start:%a %d %b}):\n\n"
+                + schedule.format_timetable(lessons)
+            )
+        else:
+            await update.message.reply_text(schedule.format_week(lessons, today_sg(), sem_start))
 
 
 async def my_modules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

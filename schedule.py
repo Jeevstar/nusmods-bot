@@ -63,6 +63,40 @@ def format_day(lessons: list[dict], day: date, sem_start: date) -> str:
     return "\n".join(lines)
 
 
+def format_timetable(lessons: list[dict]) -> str:
+    """Every lesson grouped by weekday, ignoring week numbers.
+
+    Used before the semester starts, when there's no "this week" to show yet.
+    """
+    parts = []
+    for weekday in DAYS:
+        days_lessons = sorted(
+            (lesson for lesson in lessons if lesson["day"] == weekday),
+            key=lambda lesson: lesson["startTime"],
+        )
+        if not days_lessons:
+            continue
+        lines = [weekday]
+        for lesson in days_lessons:
+            venue = f" @ {lesson['venue']}" if lesson["venue"] else ""
+            weeks = _weeks_note(lesson["weeks"])
+            lines.append(
+                f"{_time(lesson['startTime'])}-{_time(lesson['endTime'])}  "
+                f"{lesson['module']} {lesson['lessonType']} [{lesson['classNo']}]{venue}{weeks}"
+            )
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts) if parts else "No lessons found in your timetable."
+
+
+def _weeks_note(weeks: list[int] | None) -> str:
+    """' (Weeks 3-13)' when a lesson doesn't run every week, otherwise ''."""
+    if weeks is None or weeks == list(range(1, 14)):
+        return ""
+    if weeks == list(range(weeks[0], weeks[-1] + 1)):
+        return f" (Weeks {weeks[0]}-{weeks[-1]})"
+    return f" (Weeks {','.join(map(str, weeks))})"
+
+
 def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
     """Monday to Friday of the week containing any_day (plus weekend days with lessons)."""
     monday = any_day - timedelta(days=any_day.weekday())

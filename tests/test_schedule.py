@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from schedule import format_day, lessons_on, teaching_week
+from schedule import format_day, format_timetable, lessons_on, teaching_week
 
 SEM_START = date(2027, 1, 11)  # a Monday
 
@@ -53,6 +53,17 @@ def test_format_day():
         "Monday 25 Jan (Week 3)",
         "08:00-10:00  MA1521 Lecture [1] @ LT27",
         "10:00-12:00  CS1010 Tutorial [01] @ COM1-B108",
+    ]
+
+
+def test_format_timetable_groups_by_day_and_notes_weeks():
+    assert format_timetable(LESSONS).splitlines() == [
+        "Monday",
+        "08:00-10:00  MA1521 Lecture [1] @ LT27",
+        "10:00-12:00  CS1010 Tutorial [01] @ COM1-B108 (Weeks 3-5)",
+        "",
+        "Tuesday",
+        "14:00-15:00  MA1521 Tutorial [3] (Weeks 1-3)",
     ]
 
 
