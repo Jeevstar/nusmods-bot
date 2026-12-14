@@ -1,0 +1,112 @@
+import asyncio
+from datetime import date, datetime
+
+import pytest
+from telegram.error import Forbidden
+
+import config
+import db
+import reminders
+from config import SGT
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("07:30", "07:30"),
+        ("7:30", "07:30"),
+        ("0730", "07:30"),
+        ("730", "07:30"),
+        ("7.30", "07:30"),
+        ("23:59", "23:59"),
+        ("24:00", None),
+        ("07:60", None),
+        ("morning", None),
+        ("7", None),
+    ],
+)
+def test_parse_time(text, expected):
+    assert reminders.parse_time(text) == expected
+
+
+def sg(y, mo, d, h, mi):
+    return datetime(y, mo, d, h, mi, tzinfo=SGT)
+
+
+def test_is_due():
+    assert not reminders.is_due(sg(2027, 1, 11, 7, 59), "08:00", None)  # too early
+    assert reminders.is_due(sg(2027, 1, 11, 8, 0), "08:00", None)  # right on time
+    assert reminders.is_due(sg(2027, 1, 11, 9, 30), "08:00", None)  # catching up after downtime
+    assert not reminders.is_due(sg(2027, 1, 11, 10, 0), "08:00", None)  # too late, skip today
+    assert not reminders.is_due(sg(2027, 1, 11, 8, 5), "08:00", "2027-01-11")  # already done
+    assert reminders.is_due(sg(2027, 1, 12, 8, 0), "08:00", "2027-01-11")  # new day
+
+
+class FakeBot:
+    """Pretends to be Telegram: records messages instead of sending them."""
+
+    def __init__(self, blocked=()):
+        self.sent = []
+        self.blocked = set(blocked)
+
+    async def send_message(self, chat_id, text):
+        if chat_id in self.blocked:
+            raise Forbidden("bot was blocked by the user")
+        self.sent.append((chat_id, text))
+
+
+MONDAY_LECTURE = {
+    "module": "MA1521", "lessonType": "Lecture", "classNo": "1", "day": "Monday",
+    "startTime": "0800", "endTime": "1000", "venue": "LT27", "weeks": None,
+}
+
+
+@pytest.fixture
+def temp_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setitem(reminders.SEMESTER_START, 2, date(2027, 1, 11))
+
+
+def test_sends_once_on_a_day_with_classes(temp_db):
+    db.save_timetable(1, 2, [MONDAY_LECTURE])
+    bot = FakeBot()
+
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 11, 8, 0)))  # Monday, Week 1
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 11, 8, 1)))  # a minute later
+
+    assert len(bot.sent) == 1
+    chat_id, text = bot.sent[0]
+    assert chat_id == 1
+    assert "Good morning" in text and "MA1521 Lecture" in text
+
+
+def test_quiet_on_days_without_classes(temp_db):
+    db.save_timetable(1, 2, [MONDAY_LECTURE])
+    bot = FakeBot()
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 12, 8, 0)))  # Tuesday
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 4, 8, 0)))  # Monday before the semester
+    asyncio.run(reminders.morning_check(bot, sg(2027, 2, 22, 8, 0)))  # Monday of Recess Week
+    assert bot.sent == []
+
+
+def test_respects_off_and_custom_time(temp_db):
+    db.save_timetable(1, 2, [MONDAY_LECTURE])
+    db.save_timetable(2, 2, [MONDAY_LECTURE])
+    db.set_notify(1, enabled=False)
+    db.set_notify(2, time="07:00")
+    bot = FakeBot()
+
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 11, 7, 0)))
+
+    assert [chat_id for chat_id, _ in bot.sent] == [2]
+
+
+def test_blocked_user_gets_turned_off_and_others_still_get_theirs(temp_db):
+    db.save_timetable(1, 2, [MONDAY_LECTURE])
+    db.save_timetable(2, 2, [MONDAY_LECTURE])
+    bot = FakeBot(blocked={1})
+
+    asyncio.run(reminders.morning_check(bot, sg(2027, 1, 11, 8, 0)))
+
+    assert [chat_id for chat_id, _ in bot.sent] == [2]
+    assert db.get_notify_settings(1) == (False, "08:00")

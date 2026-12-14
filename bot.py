@@ -11,6 +11,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 
 import db
 import nusmods
+import reminders
 import schedule
 from config import SEMESTER_START, SGT
 
@@ -34,6 +35,7 @@ HELP_TEXT = (
     "/tomorrow - your lessons tomorrow\n"
     "/week - your lessons this week\n"
     "/mymodules - the modules I have saved for you\n"
+    "/notify - morning message settings (e.g. /notify 07:30, /notify off)\n"
     "/module CS1010 - info about any module\n"
     "/clear - delete everything I saved about you\n\n"
     "To get your link: open nusmods.com → Timetable → Share/Sync → Copy link. "
@@ -116,7 +118,16 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     db.save_timetable(update.effective_chat.id, semester, lessons)
     modules = sorted({lesson["module"] for lesson in lessons})
-    reply = f"Saved! Sem {semester}: {', '.join(modules)} ({len(lessons)} lesson slots).\nTry /today or /week."
+    enabled, time = db.get_notify_settings(update.effective_chat.id)
+    morning = (
+        f"I'll message you at {time} on days you have classes (change with /notify)."
+        if enabled
+        else "Morning messages are off (turn on with /notify on)."
+    )
+    reply = (
+        f"Saved! Sem {semester}: {', '.join(modules)} ({len(lessons)} lesson slots).\n"
+        f"Try /today or /week.\n\n{morning}"
+    )
     if not_found:
         reply += f"\n\nI couldn't find these on NUSMods: {', '.join(not_found)}"
     await update.message.reply_text(reply)
@@ -185,6 +196,39 @@ async def my_modules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text("Your modules:\n" + "\n".join(modules))
 
 
+async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/notify (show settings), /notify on, /notify off, /notify 07:30"""
+    chat_id = update.effective_chat.id
+    settings = db.get_notify_settings(chat_id)
+    if settings is None:
+        await update.message.reply_text(
+            "Import your timetable first (paste your NUSMods share link), then I can message you each morning."
+        )
+        return
+
+    arg = context.args[0].lower() if context.args else ""
+    if arg == "off":
+        db.set_notify(chat_id, enabled=False)
+        await update.message.reply_text("Morning messages are off. Turn them back on with /notify on.")
+    elif arg == "on":
+        db.set_notify(chat_id, enabled=True)
+        await update.message.reply_text(f"Morning messages are on, at {settings[1]} on days you have classes.")
+    elif arg:
+        time = reminders.parse_time(arg)
+        if time is None:
+            await update.message.reply_text("I didn't get that time. Use 24-hour format, like /notify 07:30")
+            return
+        db.set_notify(chat_id, enabled=True, time=time)
+        await update.message.reply_text(f"Done. I'll message you at {time} on days you have classes.")
+    else:
+        enabled, time = settings
+        status = f"on, at {time}" if enabled else "off"
+        await update.message.reply_text(
+            f"Morning messages are {status}.\n\n"
+            "/notify 07:30 - change the time\n/notify off - turn off\n/notify on - turn on"
+        )
+
+
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if db.delete_user(update.effective_chat.id):
         await update.message.reply_text("Done. I've deleted your saved timetable.")
@@ -214,12 +258,17 @@ def main() -> None:
     app.add_handler(CommandHandler("tomorrow", tomorrow))
     app.add_handler(CommandHandler("week", week))
     app.add_handler(CommandHandler("mymodules", my_modules))
+    app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CommandHandler("clear", clear))
     # A plain message containing a NUSMods timetable link counts as /import.
     app.add_handler(
         MessageHandler(filters.TEXT & filters.Regex(r"nusmods\.com/timetable/"), import_timetable)
     )
     app.add_error_handler(on_error)
+
+    # Every minute, check whose morning message is due. Checking often (instead of
+    # one job per user) means new users and changed times just work, even after a restart.
+    app.job_queue.run_repeating(reminders.send_morning_messages, interval=60, first=5)
 
     # Polling = keep asking Telegram "any new messages?" Runs until you press Ctrl+C.
     app.run_polling()

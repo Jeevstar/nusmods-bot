@@ -26,6 +26,7 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `nusmods.py` | API calls and share-link parsing | **async/await**: the bot can wait for NUSMods without freezing for other users |
 | `schedule.py` | Teaching weeks and formatting | Pure functions: same input, same output, no internet. That's why they're easy to test |
 | `db.py` | SQLite storage | **Upsert**: `INSERT ... ON CONFLICT DO UPDATE` saves a new user or replaces an existing one in one query |
+| `reminders.py` | The daily morning message | A **job** runs every minute and asks "whose time has come?" |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
 | `tests/` | Automated checks (`pytest`) | Each test sets up input, runs one function, checks the output |
 
@@ -51,6 +52,24 @@ One file, no server, built into Python. Plenty for hundreds of users. If it grew
 
 **Why Singapore time (`SGT`)?**
 When the bot runs on a cloud server, the server's clock might be on UTC. "Today" has to mean today in Singapore.
+
+**How does the morning message work?**
+A job runs every minute (`run_repeating` in `bot.py`, using python-telegram-bot's JobQueue). It loads everyone with notifications on and checks `is_due()`: has their time passed, are we within 2 hours of it, and haven't we already checked today? If so it marks them done for today (in `last_notified`), then sends the message only if they have classes.
+
+**Why check every minute instead of scheduling one job per user at their time?**
+Scheduled jobs live in memory and vanish when the bot restarts. Checking the database every minute means the database is the single source of truth: new users, changed times and restarts all just work. The 2-hour catch-up window covers short downtime.
+
+**Why mark as notified *before* sending?**
+If sending crashed halfway and we marked afterwards, the next minute would try again and could spam the user. Marking first means the worst case is one missed message, never repeats.
+
+**What if a user blocks the bot?**
+Telegram returns a `Forbidden` error. We turn off their notifications so we stop trying, and one user's error never stops the loop for everyone else.
+
+**How did you add columns to an existing database?**
+A small migration in `db.py`: on connect, `PRAGMA table_info` lists the existing columns and `ALTER TABLE` adds any missing ones. Existing users keep their data and get the defaults (on, 08:00).
+
+**How do you test something that depends on the time and on Telegram?**
+`morning_check(bot, now)` takes the time and the bot as inputs. Tests pass in a fake time (e.g. Monday 08:00) and a `FakeBot` that records messages instead of sending them. This is called *dependency injection*.
 
 **What happens when something breaks?**
 `on_error` in `bot.py` logs the error and tells the user to try again later, instead of the bot going silent.

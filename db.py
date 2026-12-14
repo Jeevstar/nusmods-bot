@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import config
@@ -23,10 +24,83 @@ def _connect():
             )
             """
         )
+        _add_missing_columns(conn)
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+# Columns added after the first version. Databases made before then don't have
+# them yet, so they're added on startup (a tiny "migration").
+_NEW_COLUMNS = {
+    "notify_enabled": "INTEGER NOT NULL DEFAULT 1",  # morning message on (1) or off (0)
+    "notify_time": "TEXT NOT NULL DEFAULT '08:00'",  # HH:MM, Singapore time
+    "last_notified": "TEXT",  # date of the last morning check, e.g. 2027-01-11
+}
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    for name, definition in _NEW_COLUMNS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+
+
+@dataclass
+class NotifyUser:
+    chat_id: int
+    semester: int
+    lessons: list[dict]
+    notify_time: str
+    last_notified: str | None
+
+
+def get_users_to_notify() -> list[NotifyUser]:
+    """Everyone who has the morning message turned on."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT chat_id, semester, lessons, notify_time, last_notified
+            FROM users WHERE notify_enabled = 1
+            """
+        ).fetchall()
+    return [NotifyUser(r[0], r[1], json.loads(r[2]), r[3], r[4]) for r in rows]
+
+
+def mark_notified(chat_id: int, day: str) -> None:
+    """Remember that today's morning check is done, so it isn't sent twice."""
+    with _connect() as conn:
+        conn.execute("UPDATE users SET last_notified = ? WHERE chat_id = ?", (day, chat_id))
+
+
+def get_notify_settings(chat_id: int) -> tuple[bool, str] | None:
+    """(enabled, time) for a user, or None if they haven't imported a timetable."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT notify_enabled, notify_time FROM users WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+    return None if row is None else (bool(row[0]), row[1])
+
+
+def set_notify(chat_id: int, enabled: bool | None = None, time: str | None = None) -> bool:
+    """Turn the morning message on/off and/or change its time.
+
+    Returns False if the user has no saved timetable.
+    """
+    with _connect() as conn:
+        changed = 0
+        if enabled is not None:
+            changed = conn.execute(
+                "UPDATE users SET notify_enabled = ? WHERE chat_id = ?", (int(enabled), chat_id)
+            ).rowcount
+        if time is not None:
+            # A new time resets last_notified, so a later time today still gets sent.
+            changed = conn.execute(
+                "UPDATE users SET notify_time = ?, last_notified = NULL WHERE chat_id = ?",
+                (time, chat_id),
+            ).rowcount
+    return changed > 0
 
 
 def save_timetable(chat_id: int, semester: int, lessons: list[dict]) -> None:

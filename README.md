@@ -9,11 +9,12 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 - Paste your NUSMods share link and the bot saves your timetable
 - `/today`, `/tomorrow`, `/week`: your lessons, aware of teaching weeks and Recess Week
 - `/module CS1010`: title, units and exam date for any module
+- Morning message with your classes for the day, only on days you have classes (`/notify 07:30`, `/notify off`)
 - `/mymodules`, `/clear` (deletes your data)
 
 ## Status
 
-🚧 Next: deadline reminders and hosting so it runs 24/7.
+🚧 Next: hosting so it runs 24/7.
 
 ## Tests
 
