@@ -4,9 +4,25 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 
 > Unofficial student project. Not affiliated with NUS or NUSMods.
 
+## Features
+
+- Paste your NUSMods share link and the bot saves your timetable
+- `/today`, `/tomorrow`, `/week`: your lessons, aware of teaching weeks and Recess Week
+- `/module CS1010`: title, units and exam date for any module
+- `/mymodules`, `/clear` (deletes your data)
+
 ## Status
 
-🚧 Week 1: bot replies to `/start`.
+🚧 Next: deadline reminders and hosting so it runs 24/7.
+
+## Tests
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for how the code fits together.
 
 ## Setup
 

@@ -1,0 +1,65 @@
+# How it works
+
+Notes for understanding (and explaining) the code. Read this top to bottom, with the files open next to it.
+
+## The big picture
+
+```
+Telegram user ──message──▶ Telegram servers ◀──"anything new?"── bot.py (polling)
+                                                                    │
+                                    nusmods.py ◀────────────────────┤  fetch module data
+                                    schedule.py ◀───────────────────┤  which lessons are today
+                                    db.py (SQLite file) ◀───────────┘  save / load each user's timetable
+```
+
+1. The user pastes their NUSMods share link.
+2. `nusmods.py` reads the link: which semester, which modules, which class of each lesson type.
+3. It fetches every module from the NUSMods API **at the same time** (`asyncio.gather`), then keeps only the user's classes.
+4. `db.py` saves those lessons against the user's chat ID.
+5. On `/today`, `schedule.py` works out the teaching week, filters lessons by day and week, and formats a message.
+
+## File by file
+
+| File | What it does | Key idea to understand |
+|---|---|---|
+| `bot.py` | Connects to Telegram and maps each command to a function | **Handlers**: `CommandHandler("today", today)` means "when someone sends /today, run `today()`" |
+| `nusmods.py` | API calls and share-link parsing | **async/await**: the bot can wait for NUSMods without freezing for other users |
+| `schedule.py` | Teaching weeks and formatting | Pure functions: same input, same output, no internet. That's why they're easy to test |
+| `db.py` | SQLite storage | **Upsert**: `INSERT ... ON CONFLICT DO UPDATE` saves a new user or replaces an existing one in one query |
+| `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
+| `tests/` | Automated checks (`pytest`) | Each test sets up input, runs one function, checks the output |
+
+## Design decisions (likely interview questions)
+
+**Why a share link instead of asking for each module and class?**
+Students already have their timetable on NUSMods. One paste beats typing ten class numbers, and fewer steps means more people finish setup.
+
+**How did you know the share link format?**
+From NUSMods' open-source code: `deserializeTimetable()` in `website/src/utils/timetables/shareLinks.ts`. Normal links look like `CS1010=TUT:01,SEC:1`. There's also a teaching-assistant format with brackets, which the bot skips for now.
+
+**Why store the lessons, not just the link?**
+So `/today` doesn't call the NUSMods API every time. It's faster and still works if NUSMods is down. The trade-off: if NUSMods changes a venue mid-semester, the user has to re-import.
+
+**Why cache modules in memory (`_cache`)?**
+Many students take the same modules (CS1010, MA1521). After the first fetch, the module comes from memory. It resets when the bot restarts, which is fine since the data rarely changes.
+
+**How do you work out the teaching week?**
+Days since the Monday of Week 1, divided by 7. NUS has a Recess Week after Week 6, so calendar week 8 is teaching Week 7. Each lesson lists the weeks it runs in (tutorials often start in Week 3), so a lesson only shows if the current week is in its list.
+
+**Why SQLite?**
+One file, no server, built into Python. Plenty for hundreds of users. If it grew a lot, you'd move to PostgreSQL.
+
+**Why Singapore time (`SGT`)?**
+When the bot runs on a cloud server, the server's clock might be on UTC. "Today" has to mean today in Singapore.
+
+**What happens when something breaks?**
+`on_error` in `bot.py` logs the error and tells the user to try again later, instead of the bot going silent.
+
+**Privacy?**
+It only stores the chat ID and lessons. `/clear` deletes everything. The token lives in `.env`, which is never committed.
+
+## Things to try, to check you understand
+
+- Change the `/today` message format in `schedule.format_day`, then run `pytest`. Which test breaks, and why?
+- Add a `/exams` command that lists exam dates for the user's modules (hint: reuse `fetch_module`).
+- Explain out loud what `asyncio.gather` does in `build_timetable`.
