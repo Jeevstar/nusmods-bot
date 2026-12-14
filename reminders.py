@@ -9,7 +9,7 @@ from telegram.ext import ContextTypes
 import db
 from config import SEMESTER_START, SGT
 from keyboards import day_buttons
-from schedule import format_day, format_lesson, lessons_on, summary_line
+from schedule import card, format_day, lessons_on, summary_line
 
 log = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def nudge_text(starting: list[dict], now: datetime) -> str:
     header = f"⏰ <b>In {minutes_left} min</b>"
     if len(starting) > 1:
         header += f" · {len(starting)} classes at the same time"
-    return header + "\n\n" + "\n\n".join(format_lesson(lesson) for lesson in starting)
+    return header + "\n" + card(starting)
 
 
 async def nudge_check(bot, now: datetime) -> None:

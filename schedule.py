@@ -77,40 +77,48 @@ def _venue(venue: str) -> str:
 
 
 def format_lesson(lesson: dict, weeks_note: bool = False) -> str:
-    """Two lines per lesson, e.g.
+    """A lesson in two (or three) short lines, e.g.
 
-    <b>09:00–12:00</b>  🧪 <b>CG2111A</b> Lab [04]
-          📍 E4A-04-08
+    🧪 <b>CG2111A</b> Lab
+    <b>09:00 – 12:00</b>  ·  📍 E4A-04-08
+    <i>Odd weeks</i>          ← only with weeks_note, and only if it doesn't run every week
     """
     emoji, name = LESSON_STYLE.get(lesson["lessonType"], ("📘", lesson["lessonType"]))
-    first = (
-        f"<b>{_time(lesson['startTime'])}–{_time(lesson['endTime'])}</b>  "
-        f"{emoji} <b>{escape(lesson['module'])}</b> {escape(name)} [{escape(lesson['classNo'])}]"
-    )
-    details = [part for part in (_venue(lesson["venue"]),) if part]
+    lines = [f"{emoji} <b>{escape(lesson['module'])}</b> {escape(name)}"]
+    when = f"<b>{_time(lesson['startTime'])} – {_time(lesson['endTime'])}</b>"
+    if lesson["venue"]:
+        when += f"  ·  {_venue(lesson['venue'])}"
+    lines.append(when)
     if weeks_note and (note := _weeks_note(lesson["weeks"])):
-        details.append(f"<i>{note}</i>")
-    if details:
-        return first + "\n      " + " · ".join(details)
-    return first
+        lines.append(f"<i>{note}</i>")
+    return "\n".join(lines)
+
+
+def card(lessons: list[dict], weeks_note: bool = False) -> str:
+    """Lessons inside a Telegram quote block, which shows as a tinted box with
+    a coloured bar down the side. One card per day keeps days visually apart."""
+    body = "\n\n".join(format_lesson(lesson, weeks_note) for lesson in lessons)
+    return f"<blockquote>{body}</blockquote>"
 
 
 def _weeks_note(weeks: list[int] | None) -> str:
-    """'Weeks 3-13' when a lesson doesn't run every week, otherwise ''."""
+    """A short note when a lesson doesn't run every week, otherwise ''."""
     if weeks is None or weeks == list(range(1, 14)):
         return ""
     if weeks == list(range(weeks[0], weeks[-1] + 1)):
-        return f"Weeks {weeks[0]}-{weeks[-1]}"
-    if all(w % 2 == 1 for w in weeks) and len(weeks) >= 4:
-        return f"Odd weeks ({','.join(map(str, weeks))})"
-    if all(w % 2 == 0 for w in weeks) and len(weeks) >= 4:
-        return f"Even weeks ({','.join(map(str, weeks))})"
-    return f"Weeks {','.join(map(str, weeks))}"
+        if weeks[-1] == 13:
+            return f"From Week {weeks[0]}"
+        return f"Weeks {weeks[0]}–{weeks[-1]}"
+    if len(weeks) >= 4 and all(w % 2 == 1 for w in weeks):
+        return "Odd weeks"
+    if len(weeks) >= 4 and all(w % 2 == 0 for w in weeks):
+        return "Even weeks"
+    return "Weeks " + ", ".join(map(str, weeks))
 
 
 def day_header(day: date, sem_start: date) -> str:
     label, _ = teaching_week(day, sem_start)
-    return f"📅 <b>{DAYS[day.weekday()]}, {day.day} {day:%b}</b> · {label}"
+    return f"📅 <b>{DAYS[day.weekday()]}, {day.day} {day:%b}</b>  ·  {label}"
 
 
 def _empty_day_text(day: date, sem_start: date) -> str:
@@ -133,8 +141,7 @@ def format_day(lessons: list[dict], day: date, sem_start: date) -> str:
     todays = lessons_on(lessons, day, sem_start)
     if not todays:
         return f"{day_header(day, sem_start)}\n\n{_empty_day_text(day, sem_start)}"
-    body = "\n\n".join(format_lesson(lesson) for lesson in todays)
-    return f"{day_header(day, sem_start)}\n\n{body}"
+    return f"{day_header(day, sem_start)}\n{card(todays)}"
 
 
 def summary_line(lessons_today: list[dict]) -> str:
@@ -158,9 +165,8 @@ def format_timetable(lessons: list[dict]) -> str:
         )
         if not days_lessons:
             continue
-        body = "\n".join(format_lesson(lesson, weeks_note=True) for lesson in days_lessons)
-        parts.append(f"<b>{weekday}</b>\n{body}")
-    return "\n\n".join(parts) if parts else "No lessons found in your timetable."
+        parts.append(f"<b>{weekday.upper()}</b>\n{card(days_lessons, weeks_note=True)}")
+    return "\n".join(parts) if parts else "No lessons found in your timetable."
 
 
 def week_monday(any_day: date) -> date:
@@ -172,7 +178,7 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
     monday = week_monday(any_day)
     friday = monday + timedelta(days=4)
     label, _ = teaching_week(monday, sem_start)
-    header = f"🗓️ <b>{label}</b> · {monday.day} {monday:%b} – {friday.day} {friday:%b}"
+    header = f"🗓️ <b>{label}</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}\n"
 
     parts = [header]
     for offset in range(7):
@@ -180,9 +186,9 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date) -> str:
         days_lessons = lessons_on(lessons, day, sem_start)
         if offset >= 5 and not days_lessons:
             continue  # skip empty weekends
-        title = f"<b>{DAYS[day.weekday()][:3]} {day.day} {day:%b}</b>"
+        title = f"<b>{DAYS[day.weekday()].upper()}</b>  ·  {day.day} {day:%b}"
         if days_lessons:
-            parts.append(title + "\n" + "\n".join(format_lesson(lesson) for lesson in days_lessons))
+            parts.append(f"{title}\n{card(days_lessons)}")
         else:
-            parts.append(f"{title}\n<i>No classes</i>")
-    return "\n\n".join(parts)
+            parts.append(f"{title}\n<i>🌴 No classes</i>\n")
+    return "\n".join(parts)

@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from schedule import (
+    _weeks_note,
     format_day,
     format_timetable,
     format_week,
@@ -61,28 +62,45 @@ COM1 = '📍 <a href="https://nusmods.com/venues/COM1-B108">COM1-B108</a>'
 def test_format_day():
     text = format_day(LESSONS, date(2027, 1, 25), SEM_START)
     assert text.splitlines() == [
-        "📅 <b>Monday, 25 Jan</b> · Week 3",
+        "📅 <b>Monday, 25 Jan</b>  ·  Week 3",
+        "<blockquote>🎓 <b>MA1521</b> Lecture",
+        f"<b>08:00 – 10:00</b>  ·  {LT27}",
         "",
-        "<b>08:00–10:00</b>  🎓 <b>MA1521</b> Lecture [1]",
-        f"      {LT27}",
-        "",
-        "<b>10:00–12:00</b>  ✏️ <b>CS1010</b> Tutorial [01]",
-        f"      {COM1}",
+        "✏️ <b>CS1010</b> Tutorial",
+        f"<b>10:00 – 12:00</b>  ·  {COM1}</blockquote>",
     ]
 
 
 def test_format_timetable_groups_by_day_and_notes_weeks():
     assert format_timetable(LESSONS).splitlines() == [
-        "<b>Monday</b>",
-        "<b>08:00–10:00</b>  🎓 <b>MA1521</b> Lecture [1]",
-        f"      {LT27}",
-        "<b>10:00–12:00</b>  ✏️ <b>CS1010</b> Tutorial [01]",
-        f"      {COM1} · <i>Weeks 3-5</i>",
+        "<b>MONDAY</b>",
+        "<blockquote>🎓 <b>MA1521</b> Lecture",
+        f"<b>08:00 – 10:00</b>  ·  {LT27}",
         "",
-        "<b>Tuesday</b>",
-        "<b>14:00–15:00</b>  ✏️ <b>MA1521</b> Tutorial [3]",
-        "      <i>Weeks 1-3</i>",
+        "✏️ <b>CS1010</b> Tutorial",
+        f"<b>10:00 – 12:00</b>  ·  {COM1}",
+        "<i>Weeks 3–5</i></blockquote>",
+        "<b>TUESDAY</b>",
+        "<blockquote>✏️ <b>MA1521</b> Tutorial",
+        "<b>14:00 – 15:00</b>",
+        "<i>Weeks 1–3</i></blockquote>",
     ]
+
+
+@pytest.mark.parametrize(
+    "weeks, note",
+    [
+        (None, ""),
+        (list(range(1, 14)), ""),
+        (list(range(3, 14)), "From Week 3"),
+        ([1, 2, 3], "Weeks 1–3"),
+        ([3, 5, 7, 9, 11], "Odd weeks"),
+        ([4, 6, 8, 10, 12], "Even weeks"),
+        ([3, 7, 13], "Weeks 3, 7, 13"),
+    ],
+)
+def test_weeks_note(weeks, note):
+    assert _weeks_note(weeks) == note
 
 
 @pytest.mark.parametrize(
@@ -115,9 +133,10 @@ def test_html_in_venue_is_escaped():
 
 def test_format_week_header_and_free_days():
     text = format_week(LESSONS, date(2027, 1, 27), SEM_START)  # a Wednesday in Week 3
-    assert text.startswith("🗓️ <b>Week 3</b> · 25 Jan – 29 Jan")
-    assert "<b>Wed 27 Jan</b>\n<i>No classes</i>" in text
-    assert "Sat" not in text  # empty weekend skipped
+    assert text.startswith("🗓️ <b>Week 3</b>  ·  25 Jan – 29 Jan")
+    assert "<b>WEDNESDAY</b>  ·  27 Jan\n<i>🌴 No classes</i>" in text
+    assert text.count("<blockquote>") == 2  # one card each for Monday and Tuesday
+    assert "SATURDAY" not in text  # empty weekend skipped
 
 
 def test_summary_line():
