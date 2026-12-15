@@ -84,8 +84,7 @@ PRIVACY_TEXT = (
     "<i>(If you send /feedback, the developer sees it with your Telegram name, so they can reply.)</i>\n\n"
     "<b>Deleting</b>\n"
     "/clear deletes everything right away. Nightly backups are overwritten within 7 days.\n\n"
-    "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>\n"
-    "The code is public: <a href=\"https://github.com/Jeevstar/nusmods-bot\">GitHub</a>"
+    "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>"
 )
 
 
