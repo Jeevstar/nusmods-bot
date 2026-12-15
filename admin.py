@@ -54,6 +54,19 @@ def _commit() -> str:
         return "unknown"
 
 
+SENT_LABELS = [("nudge", "⏰"), ("morning", "☀️"), ("deadline", "📝"), ("weekly", "🗓️"), ("exam", "🧪"), ("change", "🔔")]
+
+
+def sent_line(counts: dict[str, int]) -> str:
+    """'📨 5,234 reminders sent (⏰ 3,900 · ☀️ 1,100 · 📝 234)', biggest first, zeros left out."""
+    total = sum(counts.values())
+    parts = sorted(
+        ((counts.get(f"sent:{kind}", 0), emoji) for kind, emoji in SENT_LABELS), reverse=True
+    )
+    detail = " · ".join(f"{emoji} {n:,}" for n, emoji in parts if n)
+    return f"📨 <b>{total:,}</b> reminders sent" + (f" ({detail})" if detail else "")
+
+
 def _duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     days, minutes = divmod(minutes, 60 * 24)
@@ -106,6 +119,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"☀️ Morning {pct(stats['morning_on'])} · ⏰ Nudges {pct(stats['nudge_on'])} · "
         f"🗓️ Sunday {pct(stats['weekly_on'])}\n"
         f"➕ {stats['events']} added events\n"
+        f"{sent_line(db.counters('sent:'))}\n"
         f"💾 Database {size_kb} KB\n"
         f"🕒 {datetime.now(SGT):%a %d %b %H:%M} SGT",
         parse_mode=ParseMode.HTML,

@@ -136,4 +136,4 @@ async def weekly_check(bot, now: datetime) -> None:
         db.mark_weekly(user.chat_id, now.date().isoformat())  # mark first: never send twice
         text = await user_preview(user.chat_id, user.semester, user.lessons, monday)
         if text:
-            await _send(bot, user.chat_id, text, reply_markup=week_button(monday))
+            await _send(bot, user.chat_id, text, kind="weekly", reply_markup=week_button(monday))

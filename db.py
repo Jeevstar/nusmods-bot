@@ -48,6 +48,8 @@ def _connect():
         conn.execute("CREATE INDEX IF NOT EXISTS events_by_chat ON events (chat_id, date)")
         # On/off switches the owner flips from Telegram, e.g. ('exams', '1').
         conn.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # Running totals for /status, e.g. ('sent:nudge', 1234). Only counts, nothing per user.
+        conn.execute("CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         # One row per reminder already sent, so it's never sent twice (e.g. 'final-eve:CS1231S').
         conn.execute(
             "CREATE TABLE IF NOT EXISTS sent (chat_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (chat_id, key))"
@@ -417,6 +419,21 @@ def set_flag(name: str, on: bool) -> None:
             "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
             (name, "1" if on else "0"),
         )
+
+
+def bump(name: str, by: int = 1) -> None:
+    """Add to a running total (e.g. reminders sent)."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO counters (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = value + ?",
+            (name, by, by),
+        )
+
+
+def counters(prefix: str = "") -> dict[str, int]:
+    with _connect() as conn:
+        rows = conn.execute("SELECT name, value FROM counters WHERE name LIKE ?", (prefix + "%",)).fetchall()
+    return dict(rows)
 
 
 def send_once(chat_id: int, key: str) -> bool:

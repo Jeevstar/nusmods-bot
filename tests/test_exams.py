@@ -150,6 +150,19 @@ def test_sunday_preview_in_exam_week(temp_db):
     assert "Exam week ahead" in text and "MA1521" in text and "CS1231S" in text
 
 
+def test_reminders_are_counted_for_status(temp_db):
+    import admin
+    import reminders
+
+    bot = FakeBot()
+    asyncio.run(reminders._send(bot, 1, "hi", kind="nudge"))
+    asyncio.run(reminders._send(bot, 1, "hi", kind="nudge"))
+    asyncio.run(reminders._send(bot, 1, "hi", kind="morning"))
+    assert db.counters("sent:") == {"sent:nudge": 2, "sent:morning": 1}
+    assert admin.sent_line(db.counters("sent:")) == "📨 <b>3</b> reminders sent (⏰ 2 · ☀️ 1)"
+    assert admin.sent_line({}) == "📨 <b>0</b> reminders sent"
+
+
 def test_clear_deletes_sent_records(temp_db):
     db.save_timetable(1, 2, LESSONS)
     db.send_once(1, "final-eve:MA1521:2027-04-28")

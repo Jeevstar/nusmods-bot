@@ -102,12 +102,16 @@ async def nightly_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
         await admin.alert(context.bot, f"Backup failed: {error!r}")
 
 
-async def _send(bot, chat_id: int, text: str, **options) -> None:
-    """Send a reminder. If the user blocked the bot, turn their reminders off."""
+async def _send(bot, chat_id: int, text: str, kind: str = "other", **options) -> None:
+    """Send a reminder. If the user blocked the bot, turn their reminders off.
+
+    kind ('morning', 'nudge', 'deadline', 'weekly', 'exam', 'change') is counted for /status.
+    """
     try:
         await bot.send_message(
             chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True, **options
         )
+        db.bump(f"sent:{kind}")
     except Forbidden:
         log.info("Chat %s blocked the bot; turning off their reminders", chat_id)
         db.set_notify(chat_id, enabled=False)
@@ -145,7 +149,7 @@ async def morning_check(bot, now: datetime) -> None:
         if has_classes:  # only worth it if they're going out
             rain = weather.rain_line(await weather.get_periods(), *class_window(has_classes, today, now.tzinfo))
         text = morning_text(user.lessons, today, sem_start, todays_events, rain)
-        await _send(bot, user.chat_id, text, reply_markup=day_buttons(today))
+        await _send(bot, user.chat_id, text, kind="morning", reply_markup=day_buttons(today))
 
 
 # ---------- Before-class nudge ----------
@@ -205,7 +209,7 @@ async def nudge_check(bot, now: datetime) -> None:
         todays = active(day_lessons(user.lessons, todays_events, now.date(), sem_start))
         previous = venues.previous_class(todays, starting[0])
         await _send(
-            bot, user.chat_id, nudge_text(starting, now, previous), reply_markup=venues.map_buttons(starting)
+            bot, user.chat_id, nudge_text(starting, now, previous), kind="nudge", reply_markup=venues.map_buttons(starting)
         )
 
 
@@ -228,4 +232,4 @@ async def deadline_check(bot, now: datetime) -> None:
         db.mark_deadline_reminded(deadline["id"], which)
         if which == "2h":
             db.mark_deadline_reminded(deadline["id"], "24h")  # too late for the 24h one now
-        await _send(bot, deadline["chat_id"], deadline_text(deadline, now))
+        await _send(bot, deadline["chat_id"], deadline_text(deadline, now), kind="deadline")

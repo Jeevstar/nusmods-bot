@@ -137,7 +137,7 @@ async def check_all(bot) -> int:
             continue
         changed += 1
         db.update_lessons(chat_id, new_lessons)
-        await _send(bot, chat_id, change_message(changes))
+        await _send(bot, chat_id, change_message(changes), kind="change")
     log.info("Change check done: %d users, %d modules, %d with changes", len(users), len(codes), changed)
     return changed
 

@@ -246,7 +246,7 @@ async def exams_check(bot, now: datetime) -> None:
             continue
         which = "eve" if e["date"] == tomorrow.isoformat() else "week"
         if db.send_once(e["chat_id"], f"test-{which}:{e['id']}"):
-            await _send(bot, e["chat_id"], reminder_text(test_from_event(e), now, which))
+            await _send(bot, e["chat_id"], reminder_text(test_from_event(e), now, which), kind="exam")
 
     for chat_id, semester, lessons in db.all_timetables():
         if not enabled_for(chat_id):
@@ -254,7 +254,7 @@ async def exams_check(bot, now: datetime) -> None:
         finals, _ = await get_finals(module_codes(lessons), semester)
         for exam in finals:
             if exam.start.date() == tomorrow and db.send_once(chat_id, f"final-eve:{exam.module}:{tomorrow}"):
-                await _send(bot, chat_id, reminder_text(exam, now, "eve"))
+                await _send(bot, chat_id, reminder_text(exam, now, "eve"), kind="exam")
 
 
 # ---------- Owner switch ----------
