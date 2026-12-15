@@ -23,11 +23,13 @@ from telegram.ext import (
 
 import addflow
 import admin
+import changes
 import db
 import keyboards
 import nusmods
 import reminders
 import schedule
+import weekly
 from config import SEMESTER_START, SGT
 
 # Read TELEGRAM_BOT_TOKEN from the .env file into environment variables.
@@ -54,6 +56,7 @@ COMMANDS = [
     BotCommand("events", "See or delete what you've added"),
     BotCommand("notify", "Morning message settings"),
     BotCommand("nudge", "Reminder before each class"),
+    BotCommand("weekly", "Sunday night preview of your week"),
     BotCommand("mymodules", "Your saved modules"),
     BotCommand("module", "Look up a module, e.g. /module CS1010"),
     BotCommand("import", "Save your timetable from a NUSMods link"),
@@ -83,6 +86,11 @@ HELP_TEXT = (
     "/nudge: see your settings\n"
     "/nudge 10: remind me 10 min before\n"
     "/nudge off · /nudge on\n\n"
+    "<b>🗓️ Sunday preview</b>\n"
+    "/weekly: your week ahead, every Sunday 8pm\n"
+    "/weekly off · /weekly on · /weekly test\n\n"
+    "<b>🔔 Automatic</b>\n"
+    "If NUSMods changes your class's room or time, I'll tell you and update your schedule.\n\n"
     "<b>📚 Modules</b>\n"
     "/mymodules: your saved modules\n"
     "/module CS1010: look up any module\n\n"
@@ -396,6 +404,45 @@ async def nudge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+async def weekly_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/weekly (show), /weekly on, /weekly off, /weekly test"""
+    chat_id = update.effective_chat.id
+    enabled = db.get_weekly(chat_id)
+    if enabled is None:
+        await reply(update, "Add your timetable first, then I can preview your week every Sunday:\n\n" + HOW_TO_IMPORT)
+        return
+
+    arg = context.args[0].lower() if context.args else ""
+    if arg == "off":
+        db.set_weekly(chat_id, False)
+        await reply(update, "🔕 Sunday previews are <b>off</b>. Turn them back on with /weekly on.")
+    elif arg == "on":
+        db.set_weekly(chat_id, True)
+        await reply(update, f"🔔 Sunday previews are <b>on</b>, every Sunday at <b>{weekly.SEND_AT}</b>.")
+    elif arg == "test":
+        semester, lessons = db.get_timetable(chat_id)
+        sem_start = SEMESTER_START.get(semester, today_sg())
+        monday = max(weekly.next_monday(today_sg()), sem_start)
+        text = weekly.user_preview(chat_id, semester, lessons, monday)
+        if text is None:
+            await reply(update, "Nothing on that week, so no preview would be sent.")
+            return
+        await reply(
+            update,
+            f"🧪 <i>Preview of the Sunday message before {monday:%a} {monday.day} {monday:%b}:</i>\n\n{text}",
+            weekly.week_button(monday),
+        )
+    else:
+        status = f"✅ <b>On</b>, every Sunday at {weekly.SEND_AT}" if enabled else "🔕 <b>Off</b>"
+        await reply(
+            update,
+            f"🗓️ <b>Sunday week preview</b>\n{status}\n\n"
+            "<code>/weekly off</code>: turn off\n"
+            "<code>/weekly on</code>: turn on\n"
+            "<code>/weekly test</code>: preview it now",
+        )
+
+
 async def send_test_morning(update: Update) -> None:
     """Send the morning message for the user's next day with classes, right now."""
     loaded = load_timetable(update.effective_chat.id)
@@ -472,6 +519,7 @@ def main() -> None:
     app.add_handler(CommandHandler("mymodules", my_modules))
     app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CommandHandler("nudge", nudge))
+    app.add_handler(CommandHandler("weekly", weekly_command))
     app.add_handler(CommandHandler("clear", clear))
     for handler in admin.handlers():  # owner-only: /status /logs /restart /update
         app.add_handler(handler)
@@ -486,6 +534,8 @@ def main() -> None:
     # one job per user) means new users and changed times just work, even after a restart.
     app.job_queue.run_repeating(reminders.every_minute, interval=60, first=5)
     app.job_queue.run_daily(reminders.nightly_backup, time=dtime(4, 0, tzinfo=SGT))
+    # 3am: re-check everyone's classes on NUSMods and tell them about room/time changes.
+    app.job_queue.run_daily(changes.nightly_check, time=dtime(3, 0, tzinfo=SGT))
 
     # Polling = keep asking Telegram "any new messages?" Runs until you press Ctrl+C.
     app.run_polling()

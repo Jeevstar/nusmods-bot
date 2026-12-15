@@ -30,6 +30,8 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `keyboards.py` | The ◀ / ▶ buttons under messages | **Callback data**: each button carries a short string like `day:2027-01-12`; when tapped, `on_button` edits the message in place |
 | `addflow.py` | `/add` and `/events` | **ConversationHandler**: remembers which question each user is on (a "state machine"), so their next tap or message goes to the right function |
 | `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
+| `weekly.py` | Sunday night week preview | Reuses the same day-merging as `/today`, so holidays, extra and cancelled classes are counted correctly |
+| `changes.py` | Nightly NUSMods change check | Downloads each module **once** for all users, rebuilds lessons, compares, and explains the difference |
 | `admin.py` | Owner-only `/status` `/logs` `/restart` `/update`, crash alerts | Checks the chat id against `OWNER_CHAT_ID`; rate-limits alerts |
 | `deploy/` | Server setup: systemd service, setup and update scripts | systemd keeps the bot running and restarts it on crash or reboot |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
@@ -115,6 +117,10 @@ Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* send
 ### Why can't one user delete another user's events?
 
 `DELETE ... WHERE id = ? AND chat_id = ?`. The button only carries the event id, which someone could guess, so the query also checks it belongs to the person tapping.
+
+### How do change alerts work without hammering the NUSMods API?
+
+At 3am, `changes.check_all` collects every module code across all users into a **set** (so CS1231 is downloaded once even if 100 people take it), fetches them at most 4 at a time (a semaphore), bypassing the in-memory cache. For each user it rebuilds their lessons from the class numbers they picked and compares old vs new per class: day/time, venue, weeks. Safety rules: if NUSMods is down, the old lessons are kept (never wipe someone's timetable because of a network error), and a class that disappeared is flagged so the user is told **once**, not every night.
 
 ### How is it hosted, and what happens if it crashes?
 

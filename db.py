@@ -60,6 +60,8 @@ _NEW_COLUMNS = {
     "last_notified": "TEXT",  # date of the last morning check, e.g. 2027-01-11
     "nudge_minutes": "INTEGER NOT NULL DEFAULT 15",  # minutes before class; 0 = off
     "last_nudge": "TEXT",  # start of the last class nudged, e.g. 2027-01-11T09:00
+    "weekly_enabled": "INTEGER NOT NULL DEFAULT 1",  # Sunday night week preview on/off
+    "last_weekly": "TEXT",  # date of the last Sunday preview check
 }
 
 
@@ -167,6 +169,53 @@ def set_nudge_minutes(chat_id: int, minutes: int) -> bool:
             "UPDATE users SET nudge_minutes = ? WHERE chat_id = ?", (minutes, chat_id)
         ).rowcount
     return changed > 0
+
+
+@dataclass
+class WeeklyUser:
+    chat_id: int
+    semester: int
+    lessons: list[dict]
+    last_weekly: str | None
+
+
+def get_users_for_weekly() -> list[WeeklyUser]:
+    """Everyone who has the Sunday preview turned on."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT chat_id, semester, lessons, last_weekly FROM users WHERE weekly_enabled = 1"
+        ).fetchall()
+    return [WeeklyUser(r[0], r[1], json.loads(r[2]), r[3]) for r in rows]
+
+
+def mark_weekly(chat_id: int, day: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET last_weekly = ? WHERE chat_id = ?", (day, chat_id))
+
+
+def get_weekly(chat_id: int) -> bool | None:
+    """Is the Sunday preview on? None if the user has no saved timetable."""
+    with _connect() as conn:
+        row = conn.execute("SELECT weekly_enabled FROM users WHERE chat_id = ?", (chat_id,)).fetchone()
+    return None if row is None else bool(row[0])
+
+
+def set_weekly(chat_id: int, enabled: bool) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET weekly_enabled = ? WHERE chat_id = ?", (int(enabled), chat_id))
+
+
+def all_timetables() -> list[tuple[int, int, list[dict]]]:
+    """(chat_id, semester, lessons) for every user. Used by the nightly change check."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT chat_id, semester, lessons FROM users").fetchall()
+    return [(r[0], r[1], json.loads(r[2])) for r in rows]
+
+
+def update_lessons(chat_id: int, lessons: list[dict]) -> None:
+    """Replace a user's lessons (after NUSMods changed them), keeping everything else."""
+    with _connect() as conn:
+        conn.execute("UPDATE users SET lessons = ? WHERE chat_id = ?", (json.dumps(lessons), chat_id))
 
 
 def save_timetable(chat_id: int, semester: int, lessons: list[dict]) -> None:

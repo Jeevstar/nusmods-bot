@@ -47,10 +47,13 @@ class BadShareLink(ValueError):
 _cache: dict[str, dict] = {}
 
 
-async def fetch_module(code: str, client: httpx.AsyncClient | None = None) -> dict:
-    """Get one module's full data (title, credits, timetable...) from NUSMods."""
+async def fetch_module(code: str, client: httpx.AsyncClient | None = None, fresh: bool = False) -> dict:
+    """Get one module's full data (title, credits, timetable...) from NUSMods.
+
+    fresh=True skips the cache, to catch changes (used by the nightly change check).
+    """
     code = code.strip().upper()
-    if code in _cache:
+    if code in _cache and not fresh:
         return _cache[code]
 
     url = f"{API_BASE}/{ACAD_YEAR}/modules/{code}.json"

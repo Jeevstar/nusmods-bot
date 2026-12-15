@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 import admin
 import db
 import events
+import weekly
 from config import SEMESTER_START, SGT
 from events import parse_time  # noqa: F401  (bot.py uses reminders.parse_time for /notify)
 from keyboards import day_buttons
@@ -63,7 +64,7 @@ async def every_minute(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now(SGT)
     admin.last_tick = now  # for the owner's /status
     # Run each separately, so a bug in one never stops the others.
-    for check in (morning_check, nudge_check, deadline_check):
+    for check in (morning_check, nudge_check, deadline_check, weekly.weekly_check):
         try:
             await check(context.bot, now)
         except Exception as error:
