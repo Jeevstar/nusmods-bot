@@ -32,6 +32,7 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
 | `weekly.py` | Sunday night week preview | Reuses the same day-merging as `/today`, so holidays, extra and cancelled classes are counted correctly |
 | `changes.py` | Nightly NUSMods change check | Downloads each module **once** for all users, rebuilds lessons, compares, and explains the difference |
+| `exams.py` | `/exams`, test/final reminders, owner `/feature exams on` | Behind a **feature flag** stored in the db, so it ships hidden and is switched on from Telegram later without a deploy. A `sent` table records each reminder so restarts never send twice |
 | `venues.py` + `data/venues.json` | Maps links and walking times | **Haversine formula** for distance between two GPS points, × 1.25 for real paths, ÷ 80 m/min walking |
 | `weather.py` | Rain line in the morning message | One download shared by everyone (30-min cache); if it fails, the message just goes out without it |
 | `demo.py` | `/demo` and `/privacy` | The demo is built by the *real* functions from a fake timetable, so it can never drift from what users actually get |
@@ -125,6 +126,14 @@ Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* send
 ### How do change alerts work without hammering the NUSMods API?
 
 At 3am, `changes.check_all` collects every module code across all users into a **set** (so CS1231 is downloaded once even if 100 people take it), fetches them at most 4 at a time (a semaphore), bypassing the in-memory cache. For each user it rebuilds their lessons from the class numbers they picked and compares old vs new per class: day/time, venue, weeks. Safety rules: if NUSMods is down, the old lessons are kept (never wipe someone's timetable because of a network error), and a class that disappeared is flagged so the user is told **once**, not every night.
+
+### How does a hidden feature work (feature flags)?
+
+`/exams` was finished before launch but released in Week 4 as a "new feature" drop. The code is live on the server the whole time; a row in the `settings` table (`exams = 0/1`) decides who sees it. While it's off, only the owner (`OWNER_CHAT_ID`) gets it, so it can be tested on the real server. `/feature exams on` flips the row and refreshes the "/" command menu. This is how big apps ship too: deploy first, release later, and switch off instantly if something breaks.
+
+### How are exam reminders kept from repeating?
+
+Finals and tests are checked every minute between 8pm and 10pm (the 2-hour window covers a restart at 8pm). Before sending, `db.send_once(chat_id, "final-eve:CS1231S:2027-04-28")` does `INSERT OR IGNORE` into a table whose primary key is `(chat_id, key)`. Only the first insert succeeds, so each reminder goes out exactly once, even across restarts.
 
 ### How does the far-venue warning decide when to warn?
 

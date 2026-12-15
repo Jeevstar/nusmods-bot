@@ -122,6 +122,20 @@ def format_deadlines(deadlines: list[dict]) -> str:
     return "<blockquote>" + "\n\n".join(items) + "</blockquote>"
 
 
+def tests_on(day_events: list[dict], day: date) -> list[dict]:
+    iso = day.isoformat()
+    return sorted((e for e in day_events if e["kind"] == "test" and e["date"] == iso), key=lambda e: e["start"] or "")
+
+
+def format_tests(tests: list[dict]) -> str:
+    """🧪 card, e.g.  🧪 CS1231S Midterm / 10:00 · 📍 MPSH1"""
+    items = []
+    for t in tests:
+        venue = f"  ·  {_venue(t['venue'])}" if t.get("venue") else ""
+        items.append(f"🧪 <b>{escape(t['module'])}</b> {escape(t['title'])}\n<b>{_time(t['start'] or '0900')}</b>{venue}")
+    return "<blockquote>" + "\n\n".join(items) + "</blockquote>"
+
+
 def _time(hhmm: str) -> str:
     return f"{hhmm[:2]}:{hhmm[2:]}"
 
@@ -221,6 +235,8 @@ def format_day(lessons: list[dict], day: date, sem_start: date, day_events: list
         parts = [f"{day_header(day, sem_start)}\n{card(todays)}"]
     else:
         parts = [day_header(day, sem_start), _empty_day_text(day, sem_start)]
+    if tests := tests_on(list(day_events), day):
+        parts.append(f"🧪 <b>Test today</b>\n{format_tests(tests)}")
     if deadlines:
         parts.append(f"📝 <b>Due today</b>\n{format_deadlines(deadlines)}")
     return stack(parts)

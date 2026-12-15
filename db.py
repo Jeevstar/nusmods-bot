@@ -32,7 +32,7 @@ def _connect():
             CREATE TABLE IF NOT EXISTS events (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 chat_id     INTEGER NOT NULL,
-                kind        TEXT    NOT NULL,  -- 'class' (extra class), 'deadline' or 'cancel'
+                kind        TEXT    NOT NULL,  -- 'class' (extra class), 'deadline', 'cancel' or 'test'
                 module      TEXT    NOT NULL,
                 title       TEXT    NOT NULL DEFAULT '',
                 date        TEXT    NOT NULL,  -- 2027-01-20
@@ -46,6 +46,12 @@ def _connect():
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS events_by_chat ON events (chat_id, date)")
+        # On/off switches the owner flips from Telegram, e.g. ('exams', '1').
+        conn.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # One row per reminder already sent, so it's never sent twice (e.g. 'final-eve:CS1231S').
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sent (chat_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (chat_id, key))"
+        )
         yield conn
         conn.commit()
     finally:
@@ -252,6 +258,7 @@ def delete_user(chat_id: int) -> bool:
     with _connect() as conn:
         deleted = conn.execute("DELETE FROM users WHERE chat_id = ?", (chat_id,)).rowcount
         deleted += conn.execute("DELETE FROM events WHERE chat_id = ?", (chat_id,)).rowcount
+        conn.execute("DELETE FROM sent WHERE chat_id = ?", (chat_id,))
     return deleted > 0
 
 
@@ -383,6 +390,39 @@ def get_pending_deadlines(since_date: str) -> list[dict]:
             (since_date,),
         ).fetchall()
     return [_event(r) for r in rows]
+
+
+def get_upcoming_tests(on_dates: list[str]) -> list[dict]:
+    """Tests/midterms (for everyone) on any of the given dates."""
+    marks = ",".join("?" * len(on_dates))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE kind = 'test' AND date IN ({marks})", on_dates
+        ).fetchall()
+    return [_event(r) for r in rows]
+
+
+# ---------- Feature switches and "already sent" records ----------
+
+
+def get_flag(name: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()
+    return row is not None and row[0] == "1"
+
+
+def set_flag(name: str, on: bool) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            (name, "1" if on else "0"),
+        )
+
+
+def send_once(chat_id: int, key: str) -> bool:
+    """Record that a reminder is being sent. True the first time, False if it was already sent."""
+    with _connect() as conn:
+        return conn.execute("INSERT OR IGNORE INTO sent (chat_id, key) VALUES (?, ?)", (chat_id, key)).rowcount == 1
 
 
 def mark_deadline_reminded(event_id: int, which: str) -> None:

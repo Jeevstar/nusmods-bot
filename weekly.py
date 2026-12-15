@@ -10,6 +10,7 @@ from html import escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import db
+import exams
 from config import PUBLIC_HOLIDAYS, SEMESTER_START
 from schedule import DAYS, active, day_lessons, deadlines_on, teaching_week
 
@@ -24,9 +25,15 @@ def _hhmm(hhmm: str) -> str:
     return f"{hhmm[:2]}:{hhmm[2:]}"
 
 
-def preview_text(lessons: list[dict], monday: date, sem_start: date, week_events: list[dict] = ()) -> str | None:
-    """The preview for the week starting `monday`, or None if there's nothing worth sending."""
+def preview_text(
+    lessons: list[dict], monday: date, sem_start: date, week_events: list[dict] = (), exam_lines: list[str] = ()
+) -> str | None:
+    """The preview for the week starting `monday`, or None if there's nothing worth sending.
+
+    exam_lines: finals and tests that week, already formatted (see exams.week_lines).
+    """
     week_events = list(week_events)
+    exam_block = ("\n\n<b>📝 Exams this week</b>\n<blockquote>" + "\n".join(exam_lines) + "</blockquote>") if exam_lines else ""
     days = [monday + timedelta(days=i) for i in range(7)]
     friday = days[4]
     label, week = teaching_week(monday, sem_start)
@@ -38,6 +45,7 @@ def preview_text(lessons: list[dict], monday: date, sem_start: date, week_events
         for d in deadlines
     ]
     due_block = ("\n\n<b>Due this week</b>\n<blockquote>" + "\n".join(deadline_lines) + "</blockquote>") if deadlines else ""
+    due_block = exam_block + due_block  # exams first: they matter most
 
     # Weeks without normal classes: only announce the ones people care about.
     if week is None:
@@ -45,13 +53,15 @@ def preview_text(lessons: list[dict], monday: date, sem_start: date, week_events
             return "🏖️ <b>Recess Week ahead!</b> No classes next week. Enjoy the break 😎" + due_block
         if label == "Reading Week":
             return "📚 <b>Reading Week ahead.</b> No classes next week. Good luck studying 💪" + due_block
+        if exam_lines:
+            return f"📝 <b>Exam week ahead</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}. You've got this 💪" + due_block
         if deadlines:  # e.g. before the semester, but the user added something
             return f"🗓️ <b>Next week</b>  ·  {monday.day} {monday:%b} – {friday.day} {friday:%b}" + due_block
         return None
 
     per_day = {day: active(day_lessons(lessons, week_events, day, sem_start)) for day in days}
     total = sum(len(v) for v in per_day.values())
-    if total == 0 and not deadlines:
+    if total == 0 and not deadlines and not exam_lines:
         return None
 
     if monday == sem_start:
@@ -102,13 +112,14 @@ def week_button(monday: date) -> InlineKeyboardMarkup:
     )
 
 
-def user_preview(chat_id: int, semester: int, lessons: list[dict], monday: date) -> str | None:
+async def user_preview(chat_id: int, semester: int, lessons: list[dict], monday: date) -> str | None:
     sem_start = SEMESTER_START.get(semester)
     if sem_start is None:
         return None
     sunday = monday + timedelta(days=6)
     week_events = db.get_events(chat_id, monday.isoformat(), sunday.isoformat())
-    return preview_text(lessons, monday, sem_start, week_events)
+    exam_lines = await exams.week_lines(chat_id, semester, lessons, monday) if exams.enabled_for(chat_id) else []
+    return preview_text(lessons, monday, sem_start, week_events, exam_lines)
 
 
 async def weekly_check(bot, now: datetime) -> None:
@@ -123,6 +134,6 @@ async def weekly_check(bot, now: datetime) -> None:
         if not is_due(now, SEND_AT, user.last_weekly):
             continue
         db.mark_weekly(user.chat_id, now.date().isoformat())  # mark first: never send twice
-        text = user_preview(user.chat_id, user.semester, user.lessons, monday)
+        text = await user_preview(user.chat_id, user.semester, user.lessons, monday)
         if text:
             await _send(bot, user.chat_id, text, reply_markup=week_button(monday))

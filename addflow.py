@@ -25,6 +25,7 @@ from telegram.warnings import PTBUserWarning
 
 import db
 import events
+import exams
 from config import SEMESTER_START, SGT
 from keyboards import BTN_ADD, BTN_HELP, BTN_NEXT, BTN_TODAY, BTN_WEEK
 from schedule import lesson_key, lessons_on
@@ -81,15 +82,14 @@ async def start_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         )
         return ConversationHandler.END
     context.user_data["add"] = {"modules": sorted({lesson["module"] for lesson in saved[1]})}
-    await _ask(
-        update,
-        "➕ <b>What do you want to add?</b>",
-        [
-            [B("⭐ Extra class", callback_data="add:type:class"), B("📝 Deadline", callback_data="add:type:deadline")],
-            [B("🚫 Class cancelled", callback_data="add:type:cancel")],
-            [NEVER_MIND],
-        ],
-    )
+    rows = [
+        [B("⭐ Extra class", callback_data="add:type:class"), B("📝 Deadline", callback_data="add:type:deadline")],
+        [B("🚫 Class cancelled", callback_data="add:type:cancel")],
+        [NEVER_MIND],
+    ]
+    if exams.enabled_for(update.effective_chat.id):  # hidden until /exams is switched on
+        rows[1].append(B("🧪 Test / Midterm", callback_data="add:type:test"))
+    await _ask(update, "➕ <b>What do you want to add?</b>", rows)
     return TYPE
 
 
@@ -107,7 +107,7 @@ async def chose_type(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         for i in range(0, len(modules), 3)
     ]
     rows.append([B("✏️ Other", callback_data="add:mod:__other"), NEVER_MIND])
-    what = "extra class" if kind == "class" else "deadline"
+    what = {"class": "extra class", "deadline": "deadline", "test": "test"}[kind]
     await _ask(update, f"Which module is the {what} for?", rows)
     return MODULE
 
@@ -134,13 +134,30 @@ async def _after_module(update: Update, context: ContextTypes.DEFAULT_TYPE, modu
     if draft["kind"] == "deadline":
         await _ask(update, f"📝 What's due for <b>{escape(module)}</b>? (e.g. <code>PS3</code>, <code>Lab report</code>)")
         return TITLE
+    if draft["kind"] == "test":
+        await _ask(
+            update,
+            f"🧪 <b>What kind of {escape(module)} test?</b>\n\n<i>Tap one, or type a name like</i> <code>Quiz 2</code>",
+            [
+                [B("Midterm", callback_data="add:title:Midterm"), B("Quiz", callback_data="add:title:Quiz"),
+                 B("Test", callback_data="add:title:Test")],
+                [NEVER_MIND],
+            ],
+        )
+        return TITLE
     await _ask(update, f"⭐ <b>When is the extra {escape(module)} class?</b>" + DATE_HINT, _date_buttons())
     return DATE
 
 
 async def typed_title(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["add"]["title"] = update.message.text.strip()[:60]
-    await _ask(update, "📅 <b>Which day is it due?</b>" + DATE_HINT, _date_buttons())
+    """The deadline's or test's name, typed or (tests) tapped."""
+    draft = context.user_data["add"]
+    if update.callback_query:
+        draft["title"] = update.callback_query.data.split(":", 2)[2]
+    else:
+        draft["title"] = update.message.text.strip()[:60]
+    question = "🧪 <b>Which day is it?</b>" if draft["kind"] == "test" else "📅 <b>Which day is it due?</b>"
+    await _ask(update, question + DATE_HINT, _date_buttons())
     return DATE
 
 
@@ -178,6 +195,9 @@ async def chose_date(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             ],
         )
         return TIME
+    if draft["kind"] == "test":
+        await _ask(update, f"⏰ <b>What time on {_fmt_date(picked)}?</b>\n\nType it like <code>10:00-12:00</code>, or just <code>10:00</code>")
+        return TIME
     await _ask(update, f"⏰ <b>What time on {_fmt_date(picked)}?</b>\n\nType it like <code>14:00-16:00</code>")
     return TIME
 
@@ -198,9 +218,13 @@ async def chose_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         draft["start"] = due
         return await _save(update, context)
 
-    times = events.parse_time_range(update.message.text) if update.message else None
+    typed = update.message.text if update.message else ""
+    times = events.parse_time_range(typed) if typed else None
+    if times is None and draft["kind"] == "test" and (single := events.parse_single_time(typed)):
+        times = (single, None)  # tests don't need an end time
     if times is None:
-        await update.effective_message.reply_text("🤔 Type the start and end, like 14:00-16:00 or 2pm-4pm.")
+        example = "10:00-12:00 or 10:00" if draft["kind"] == "test" else "14:00-16:00 or 2pm-4pm"
+        await update.effective_message.reply_text(f"🤔 I didn't get that time. Try like {example}.")
         return TIME
     draft["start"], draft["end_time"] = times
     await _ask(
@@ -282,6 +306,12 @@ async def _save(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             f"{_hhmm(draft['start'])}–{_hhmm(draft['end_time'])}{venue}\n\n"
             "<i>It'll show in your schedule, and you'll get a reminder before it.</i>"
         )
+    elif draft["kind"] == "test":
+        venue = f" @ {escape(draft['venue'])}" if draft.get("venue") else ""
+        text = (
+            f"✅ <b>Test added!</b>\n🧪 {module} {escape(draft['title'])}, {_fmt_date(day)} {_hhmm(draft['start'])}{venue}\n\n"
+            "<i>I'll remind you a week before and the night before. See all with /exams.</i>"
+        )
     elif draft["kind"] == "deadline":
         text = (
             f"✅ <b>Deadline added!</b>\n📝 {module} {escape(draft.get('title', ''))}, "
@@ -324,7 +354,7 @@ def add_conversation() -> ConversationHandler:
             TYPE: [tapped(chose_type, pattern=r"^add:type:")],
             MODULE: [tapped(chose_module, pattern=r"^add:mod:")],
             MODULE_TEXT: [MessageHandler(text, typed_module)],
-            TITLE: [MessageHandler(text, typed_title)],
+            TITLE: [tapped(typed_title, pattern=r"^add:title:"), MessageHandler(text, typed_title)],
             DATE: [tapped(chose_date, pattern=r"^add:date:"), MessageHandler(text, chose_date)],
             TIME: [tapped(chose_time, pattern=r"^add:time:"), MessageHandler(text, chose_time)],
             VENUE: [tapped(chose_venue, pattern=r"^add:venue:skip$"), MessageHandler(text, chose_venue)],
@@ -346,6 +376,8 @@ def describe(e: dict) -> str:
         return f"⭐ {e['module']} extra class · {_fmt_date(d)} {_hhmm(e['start'])}"
     if e["kind"] == "deadline":
         return f"📝 {e['module']} {e['title']} · due {_fmt_date(d)} {_hhmm(e['start'] or '2359')}"
+    if e["kind"] == "test":
+        return f"🧪 {e['module']} {e['title']} · {_fmt_date(d)} {_hhmm(e['start'] or '0900')}"
     return f"🚫 {e['module']} {e['title']} cancelled · {_fmt_date(d)}"
 
 

@@ -9,7 +9,7 @@ from datetime import time as dtime
 from html import escape
 
 from dotenv import load_dotenv
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -27,6 +27,7 @@ import changes
 import community
 import db
 import demo
+import exams
 import keyboards
 import nusmods
 import reminders
@@ -48,26 +49,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 # The scheduler logs every run of the every-minute job; only show its problems.
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
-
-# The list shown when a user types "/" in the chat.
-COMMANDS = [
-    BotCommand("today", "Your classes today"),
-    BotCommand("next", "Your next class and where it is"),
-    BotCommand("tomorrow", "Your classes tomorrow"),
-    BotCommand("week", "Your classes this week"),
-    BotCommand("add", "Add an extra class, deadline or cancelled class"),
-    BotCommand("events", "See or delete what you've added"),
-    BotCommand("notify", "Morning message settings"),
-    BotCommand("nudge", "Reminder before each class"),
-    BotCommand("weekly", "Sunday night preview of your week"),
-    BotCommand("mymodules", "Your saved modules"),
-    BotCommand("module", "Look up a module, e.g. /module CS1010"),
-    BotCommand("import", "Save your timetable from a NUSMods link"),
-    BotCommand("help", "What I can do"),
-    BotCommand("feedback", "Send a bug report or idea to the developer"),
-    BotCommand("privacy", "What I save and how to delete it"),
-    BotCommand("clear", "Delete your saved data"),
-]
 
 HOW_TO_IMPORT = (
     "1️⃣ Open <a href=\"https://nusmods.com/timetable/sem-2\">NUSMods</a> and plan your timetable\n"
@@ -188,8 +169,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+EXAMS_HELP = (
+    "<b>📝 Exams</b>\n"
+    "/exams: countdown to your finals and tests, with clash check\n"
+    "Add midterms and quizzes with /add → 🧪 Test. I'll remind you a week before and the night before.\n\n"
+)
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await reply(update, HELP_TEXT, keyboards.main_menu())
+    text = HELP_TEXT
+    if exams.enabled_for(update.effective_chat.id):  # hidden until the owner switches it on
+        text = text.replace("<b>☀️ Morning message</b>", EXAMS_HELP + "<b>☀️ Morning message</b>")
+    await reply(update, text, keyboards.main_menu())
 
 
 async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -452,7 +443,7 @@ async def weekly_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         semester, lessons = db.get_timetable(chat_id)
         sem_start = SEMESTER_START.get(semester, today_sg())
         monday = max(weekly.next_monday(today_sg()), sem_start)
-        text = weekly.user_preview(chat_id, semester, lessons, monday)
+        text = await weekly.user_preview(chat_id, semester, lessons, monday)
         if text is None:
             await reply(update, "Nothing on that week, so no preview would be sent.")
             return
@@ -511,7 +502,7 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def set_up_profile(app: Application) -> None:
     """Runs once at startup: the "/" command menu and the bot's profile text."""
-    await app.bot.set_my_commands(COMMANDS)
+    await app.bot.set_my_commands(keyboards.commands(exams=exams.enabled()))
     # Shown on the bot's profile and in search results (max 120 characters).
     await app.bot.set_my_short_description(
         "Never miss an NUS class: morning schedule + reminders before each class. Unofficial."
@@ -555,6 +546,8 @@ def main() -> None:
     for handler in community.handlers():  # /feedback /reply /broadcast /updates
         app.add_handler(handler)
     for handler in demo.handlers():  # /demo, the "Try a demo" button, /privacy
+        app.add_handler(handler)
+    for handler in exams.handlers():  # /exams, owner /feature
         app.add_handler(handler)
     # The bottom menu buttons send their text; map each one to its command.
     for label, handler in (

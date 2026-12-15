@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 import admin
 import db
 import events
+import exams
 import venues
 import weather
 import weekly
@@ -18,8 +19,9 @@ from config import SEMESTER_START, SGT
 from events import parse_time  # noqa: F401  (bot.py uses reminders.parse_time for /notify)
 from keyboards import day_buttons
 from schedule import (
-    active, card, day_lessons, deadlines_on, format_day, format_deadlines, lessons_on, stack, summary_line,
+    active, card, day_lessons, deadlines_on, format_day, format_deadlines, lessons_on, stack, summary_line, tests_on,
 )
+from html import escape
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +54,8 @@ def morning_text(
         greeting += " " + summary_line(todays)
     if deadlines:
         greeting += f" 📝 {len(deadlines)} due today."
+    if tests := tests_on(day_events, day):
+        greeting += f" 🧪 {escape(tests[0]['module'])} {escape(tests[0]['title'])} today, good luck! 🍀"
     if rain:
         greeting += "\n\n" + rain
     return greeting + "\n\n" + format_day(lessons, day, sem_start, day_events)
@@ -80,7 +84,7 @@ async def every_minute(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now(SGT)
     admin.last_tick = now  # for the owner's /status
     # Run each separately, so a bug in one never stops the others.
-    for check in (morning_check, nudge_check, deadline_check, weekly.weekly_check):
+    for check in (morning_check, nudge_check, deadline_check, weekly.weekly_check, exams.exams_check):
         try:
             await check(context.bot, now)
         except Exception as error:
@@ -134,7 +138,7 @@ async def morning_check(bot, now: datetime) -> None:
             continue
         todays_events = db.get_events(user.chat_id, today.isoformat())
         has_classes = active(day_lessons(user.lessons, todays_events, today, sem_start))
-        if not has_classes and not deadlines_on(todays_events, today):
+        if not has_classes and not deadlines_on(todays_events, today) and not tests_on(todays_events, today):
             continue  # nothing on today (weekend, recess, before the semester...): stay quiet
 
         rain = None

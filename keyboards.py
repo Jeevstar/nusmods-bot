@@ -12,7 +12,32 @@ the message to show the new day or week.
 
 from datetime import date, timedelta
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+
+# The list shown when a user types "/" in the chat.
+_COMMANDS = [
+    ("today", "Your classes today"),
+    ("next", "Your next class and where it is"),
+    ("tomorrow", "Your classes tomorrow"),
+    ("week", "Your classes this week"),
+    ("exams", "Countdown to your finals and midterms"),  # only once /exams is switched on
+    ("add", "Add an extra class, deadline, test or cancelled class"),
+    ("events", "See or delete what you've added"),
+    ("notify", "Morning message settings"),
+    ("nudge", "Reminder before each class"),
+    ("weekly", "Sunday night preview of your week"),
+    ("mymodules", "Your saved modules"),
+    ("module", "Look up a module, e.g. /module CS1010"),
+    ("import", "Save your timetable from a NUSMods link"),
+    ("help", "What I can do"),
+    ("feedback", "Send a bug report or idea to the developer"),
+    ("privacy", "What I save and how to delete it"),
+    ("clear", "Delete your saved data"),
+]
+
+
+def commands(exams: bool) -> list[BotCommand]:
+    return [BotCommand(name, text) for name, text in _COMMANDS if exams or name != "exams"]
 
 # The menu that sits where the phone keyboard normally is. Tapping a button just
 # sends its text as a message, and bot.py maps each text to a command.
