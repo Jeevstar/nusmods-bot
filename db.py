@@ -407,6 +407,24 @@ def get_upcoming_tests(on_dates: list[str]) -> list[dict]:
 # ---------- Feature switches and "already sent" records ----------
 
 
+def get_setting(name: str) -> str | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()
+    return row[0] if row else None
+
+
+def set_setting(name: str, value: str | None) -> None:
+    """Save a setting; None deletes it."""
+    with _connect() as conn:
+        if value is None:
+            conn.execute("DELETE FROM settings WHERE name = ?", (name,))
+        else:
+            conn.execute(
+                "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (name, value),
+            )
+
+
 def get_flag(name: str) -> bool:
     with _connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()

@@ -90,13 +90,20 @@ async def every_minute(context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception as error:
             log.exception("%s failed", check.__name__)
             await admin.alert(context.bot, f"{check.__name__} failed: {error!r}")
+    # Last: "I'm alive" ping. If the bot or the whole server dies, these stop and you get an email.
+    await admin.ping_health(now)
 
 
 async def nightly_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs at 4am: copy the database to backups/, keeping the last 7 days."""
+    """Runs at 4am: copy the database to backups/, keeping the last 7 days.
+    On Sundays, also DM the owner a copy, so there's always one off the server."""
     try:
-        path = await asyncio.to_thread(db.backup, "backups", datetime.now(SGT).strftime("%Y-%m-%d"))
-        log.info("Database backed up to %s", path)
+        now = datetime.now(SGT)
+        if now.weekday() == 6:
+            await admin.send_backup(context.bot)
+        else:
+            path = await asyncio.to_thread(db.backup, "backups", now.strftime("%Y-%m-%d"))
+            log.info("Database backed up to %s", path)
     except Exception as error:
         log.exception("Backup failed")
         await admin.alert(context.bot, f"Backup failed: {error!r}")

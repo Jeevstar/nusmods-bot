@@ -7,6 +7,8 @@ else the commands do nothing at all, as if they didn't exist.
 /logs     the last lines of the bot's log (on the server)
 /restart  restart the bot (the server's systemd starts it again)
 /update   pull the newest code from GitHub, install packages, restart
+/backup   get a copy of the database (also sent automatically every Sunday)
+/healthcheck <url>  turn on the dead-bot alarm (healthchecks.io)
 """
 
 import asyncio
@@ -18,6 +20,7 @@ import time
 from datetime import datetime, timedelta
 from html import escape
 
+import httpx
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import CommandHandler, ContextTypes
@@ -169,10 +172,83 @@ async def update_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     context.application.stop_running()
 
 
+# ---------- Off-server backup: the database file, to the owner's Telegram ----------
+
+
+async def send_backup(bot, reason: str = "Weekly backup") -> bool:
+    """DM the owner a fresh copy of the database. True if sent."""
+    owner = owner_id()
+    if owner is None:
+        return False
+    stamp = datetime.now(SGT).strftime("%Y-%m-%d")
+    path = await asyncio.to_thread(db.backup, "backups", stamp)
+    users = db.stats()["users"]
+    with open(path, "rb") as f:
+        await bot.send_document(
+            owner, f, filename=os.path.basename(path),
+            caption=f"💾 <b>{reason}</b> · {users} users\n<i>Keep it private: it has everyone's timetables. "
+                    "How to restore: deploy/README.md</i>",
+            parse_mode=ParseMode.HTML,
+        )
+    return True
+
+
+async def backup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/backup: get a copy of the database right now."""
+    if not is_owner(update):
+        return
+    await send_backup(context.bot, "Backup")
+
+
+# ---------- Dead-bot alarm: ping healthchecks.io; if the pings stop, it emails the owner ----------
+
+HEALTH_SETTING = "healthcheck_url"
+PING_EVERY = 5  # minutes (set the check's period to 5 min on healthchecks.io)
+
+
+async def ping_health(now: datetime) -> None:
+    """Called every minute; pings every PING_EVERY minutes. Never raises."""
+    if now.minute % PING_EVERY:
+        return
+    url = db.get_setting(HEALTH_SETTING)
+    if not url:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.get(url)
+    except Exception as error:  # their outage must never break reminders
+        log.warning("Health ping failed: %r", error)
+
+
+async def healthcheck_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/healthcheck <ping url> · /healthcheck off · /healthcheck (show)."""
+    if not is_owner(update):
+        return
+    arg = context.args[0] if context.args else ""
+    if arg.lower() == "off":
+        db.set_setting(HEALTH_SETTING, None)
+        await update.effective_message.reply_text("🔕 Dead-bot alarm off.")
+        return
+    if arg:
+        if not arg.startswith("https://hc-ping.com/"):
+            await update.effective_message.reply_text("That doesn't look like a ping URL (https://hc-ping.com/...).")
+            return
+        db.set_setting(HEALTH_SETTING, arg)
+        await ping_health(datetime.now(SGT).replace(minute=0))  # ping right away so the check turns green
+        await update.effective_message.reply_text(
+            "✅ Dead-bot alarm on. I ping every 5 min; if I go quiet, healthchecks.io emails you."
+        )
+        return
+    state = "on ✅" if db.get_setting(HEALTH_SETTING) else "off"
+    await update.effective_message.reply_text(f"Dead-bot alarm is {state}.\nUse: /healthcheck <ping url> · /healthcheck off")
+
+
 def handlers() -> list:
     return [
         CommandHandler("status", status),
         CommandHandler("logs", logs),
         CommandHandler("restart", restart),
         CommandHandler("update", update_code),
+        CommandHandler("backup", backup_command),
+        CommandHandler("healthcheck", healthcheck_command),
     ]

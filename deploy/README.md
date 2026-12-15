@@ -12,9 +12,24 @@ within 10 seconds if it crashes.
 | `/logs` | Last 25 log lines |
 | `/restart` | Restart the bot |
 | `/update` | `git pull` the newest code from GitHub, install packages, restart |
+| `/backup` | Send me a copy of the database now |
+| `/healthcheck <url>` | Turn on the dead-bot alarm (see below) · `/healthcheck off` |
+| `/feature exams on` | Release a hidden feature (`off` hides it again) |
 
 You also get a 🟢 message every time the bot starts, and a 🚨 message if something crashes
 (at most one every 10 minutes). Only the chat id in `OWNER_CHAT_ID` (in `.env`) can use these.
+
+**Dead-bot alarm:** a crashed *bot* restarts itself, but if the whole *server* dies, the bot can't
+tell you. So it pings [healthchecks.io](https://healthchecks.io) every 5 minutes; if the pings stop
+for 15 minutes, healthchecks.io emails you.
+
+**Off-server backup:** every Sunday at 4am the bot DMs you the database file. To restore it onto a
+server (new or old), from your laptop:
+
+```powershell
+scp -i $HOME\.ssh\nusmods_azure .\nusmods_bot-2027-01-17.db azureuser@<server-ip>:~/nusmods-bot/nusmods_bot.db
+ssh -i $HOME\.ssh\nusmods_azure azureuser@<server-ip> "sudo systemctl restart nusmods-bot"
+```
 
 **If the bot stops answering completely:** open the Azure app or portal.azure.com on your phone →
 Virtual machines → `nusmods-bot` → **Restart**. The bot starts by itself after the reboot.
