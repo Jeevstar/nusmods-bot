@@ -81,6 +81,7 @@ def test_format_timetable_groups_by_day_and_notes_weeks():
         f"<b>10:00 – 12:00</b>  ·  {COM1}",
         "<i>Weeks 3–5</i></blockquote>",
         "",
+        "",  # Telegram eats one line break after a quote box, so 2 here = 1 visible gap
         "<b>TUESDAY</b>",
         "<blockquote>✏️ <b>MA1521</b> Tutorial",
         "<b>14:00 – 15:00</b>",

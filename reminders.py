@@ -17,7 +17,9 @@ import weekly
 from config import SEMESTER_START, SGT
 from events import parse_time  # noqa: F401  (bot.py uses reminders.parse_time for /notify)
 from keyboards import day_buttons
-from schedule import active, card, day_lessons, deadlines_on, format_day, format_deadlines, lessons_on, summary_line
+from schedule import (
+    active, card, day_lessons, deadlines_on, format_day, format_deadlines, lessons_on, stack, summary_line,
+)
 
 log = logging.getLogger(__name__)
 
@@ -178,10 +180,10 @@ def nudge_text(starting: list[dict], now: datetime, previous: dict | None = None
     header = f"⏰ <b>In {minutes_left} min</b>"
     if len(starting) > 1:
         header += f" · {len(starting)} classes at the same time"
-    text = header + "\n" + card(starting)
+    parts = [header + "\n" + card(starting)]
     if warning := venues.far_warning(previous, starting[0]):
-        text += "\n" + warning
-    return text
+        parts.append(warning)
+    return stack(parts)
 
 
 async def nudge_check(bot, now: datetime) -> None:

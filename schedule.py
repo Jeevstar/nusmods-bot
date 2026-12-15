@@ -155,6 +155,20 @@ def format_lesson(lesson: dict, weeks_note: bool = False) -> str:
     return "\n".join(lines)
 
 
+def stack(parts: list[str]) -> str:
+    """Join message sections with a blank line between them.
+
+    Telegram swallows the first line break right after a quote box (</blockquote>),
+    so after a card we need one extra "\\n" to get the same visible gap.
+    """
+    out = ""
+    for part in parts:
+        if out:
+            out += "\n\n\n" if out.endswith("</blockquote>") else "\n\n"
+        out += part
+    return out
+
+
 def card(lessons: list[dict], weeks_note: bool = False) -> str:
     """Lessons inside a Telegram quote block, which shows as a tinted box with
     a coloured bar down the side. One card per day keeps days visually apart."""
@@ -203,14 +217,13 @@ def format_day(lessons: list[dict], day: date, sem_start: date, day_events: list
     """A readable message for one day: classes (with the user's changes) and deadlines."""
     todays = day_lessons(lessons, list(day_events), day, sem_start)
     deadlines = deadlines_on(list(day_events), day)
-    parts = [day_header(day, sem_start)]
     if todays:
-        parts.append(card(todays))
+        parts = [f"{day_header(day, sem_start)}\n{card(todays)}"]
     else:
-        parts.append("\n" + _empty_day_text(day, sem_start))
+        parts = [day_header(day, sem_start), _empty_day_text(day, sem_start)]
     if deadlines:
-        parts.append(f"\n📝 <b>Due today</b>\n{format_deadlines(deadlines)}")
-    return "\n".join(parts)
+        parts.append(f"📝 <b>Due today</b>\n{format_deadlines(deadlines)}")
+    return stack(parts)
 
 
 def summary_line(lessons_today: list[dict]) -> str:
@@ -235,9 +248,7 @@ def format_timetable(lessons: list[dict]) -> str:
         if not days_lessons:
             continue
         parts.append(f"<b>{weekday.upper()}</b>\n{card(days_lessons, weeks_note=True)}")
-    # A blank line between days. (Telegram drops a single line break right after
-    # a quote block, so a plain "\n" would glue the next heading onto the card.)
-    return "\n\n".join(parts) if parts else "No lessons found in your timetable."
+    return stack(parts) if parts else "No lessons found in your timetable."
 
 
 def find_now_and_next(
@@ -292,7 +303,7 @@ def format_now_and_next(current, upcoming, now: datetime) -> str:
         parts.append(f"⏭ <b>Next class</b> {_until(start, now)}\n{card([lesson])}")
     if not parts:
         return "🎉 No more classes coming up. Enjoy!"
-    return "\n\n".join(parts)
+    return stack(parts)
 
 
 def week_monday(any_day: date) -> date:
@@ -322,6 +333,7 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date, week_events
         else:
             section += "<i>🌴 No classes</i>"
         if deadlines:
-            section += "\n" + format_deadlines(deadlines)
+            # a card just before? Telegram eats one "\n" after </blockquote>
+            section += ("\n\n" if section.endswith("</blockquote>") else "\n") + format_deadlines(deadlines)
         parts.append(section)
-    return "\n\n".join(parts)  # blank line between days (see format_timetable)
+    return stack(parts)
