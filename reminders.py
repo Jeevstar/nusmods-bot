@@ -1,12 +1,14 @@
 """Reminders: the daily morning message, a nudge just before each class,
 and reminders before deadlines the user added."""
 
+import asyncio
 import logging
 from datetime import date, datetime, timedelta
 
 from telegram.error import Forbidden
 from telegram.ext import ContextTypes
 
+import admin
 import db
 import events
 from config import SEMESTER_START, SGT
@@ -59,12 +61,24 @@ def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date
 async def every_minute(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Runs every minute: morning messages, before-class nudges, deadline reminders."""
     now = datetime.now(SGT)
+    admin.last_tick = now  # for the owner's /status
     # Run each separately, so a bug in one never stops the others.
     for check in (morning_check, nudge_check, deadline_check):
         try:
             await check(context.bot, now)
-        except Exception:
+        except Exception as error:
             log.exception("%s failed", check.__name__)
+            await admin.alert(context.bot, f"{check.__name__} failed: {error!r}")
+
+
+async def nightly_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs at 4am: copy the database to backups/, keeping the last 7 days."""
+    try:
+        path = await asyncio.to_thread(db.backup, "backups", datetime.now(SGT).strftime("%Y-%m-%d"))
+        log.info("Database backed up to %s", path)
+    except Exception as error:
+        log.exception("Backup failed")
+        await admin.alert(context.bot, f"Backup failed: {error!r}")
 
 
 async def _send(bot, chat_id: int, text: str, **options) -> None:

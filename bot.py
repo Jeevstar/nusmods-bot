@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from html import escape
 
 from dotenv import load_dotenv
@@ -21,6 +22,7 @@ from telegram.ext import (
 )
 
 import addflow
+import admin
 import db
 import keyboards
 import nusmods
@@ -424,6 +426,7 @@ async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """If anything crashes, log it and tell the user instead of going silent."""
     log.error("Error while handling an update", exc_info=context.error)
+    await admin.alert(context.bot, f"{type(context.error).__name__}: {context.error}")
     if isinstance(update, Update) and update.effective_message:
         await update.effective_message.reply_text(
             "😵 Sorry, something went wrong on my side (NUSMods may be down). Please try again later."
@@ -447,6 +450,7 @@ async def set_up_profile(app: Application) -> None:
         "Just paste your NUSMods timetable link to start.\n\n"
         "Unofficial. Not affiliated with NUS or NUSMods."
     )
+    await admin.announce_start(app.bot)
 
 
 def main() -> None:
@@ -469,6 +473,8 @@ def main() -> None:
     app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CommandHandler("nudge", nudge))
     app.add_handler(CommandHandler("clear", clear))
+    for handler in admin.handlers():  # owner-only: /status /logs /restart /update
+        app.add_handler(handler)
     app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(day|week):"))
     # A plain message containing a NUSMods timetable link counts as /import.
     app.add_handler(
@@ -479,6 +485,7 @@ def main() -> None:
     # Every minute, check whose morning message is due. Checking often (instead of
     # one job per user) means new users and changed times just work, even after a restart.
     app.job_queue.run_repeating(reminders.every_minute, interval=60, first=5)
+    app.job_queue.run_daily(reminders.nightly_backup, time=dtime(4, 0, tzinfo=SGT))
 
     # Polling = keep asking Telegram "any new messages?" Runs until you press Ctrl+C.
     app.run_polling()

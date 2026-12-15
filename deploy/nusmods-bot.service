@@ -1,0 +1,20 @@
+# systemd service: starts the bot when the server boots, and restarts it
+# within 10 seconds if it crashes or is stopped by /restart or /update.
+# setup.sh fills in USER and installs this to /etc/systemd/system/.
+
+[Unit]
+Description=NUSMods Telegram bot (unofficial)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/nusmods-bot
+ExecStart=/home/USER/nusmods-bot/.venv/bin/python bot.py
+Restart=always
+RestartSec=10
+# Print logs straight away instead of buffering them (see them with: journalctl -u nusmods-bot -f)
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

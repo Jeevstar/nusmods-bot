@@ -1,6 +1,8 @@
 """Saving each user's timetable in a small SQLite database file."""
 
+import glob
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -200,6 +202,36 @@ def delete_user(chat_id: int) -> bool:
         deleted = conn.execute("DELETE FROM users WHERE chat_id = ?", (chat_id,)).rowcount
         deleted += conn.execute("DELETE FROM events WHERE chat_id = ?", (chat_id,)).rowcount
     return deleted > 0
+
+
+def stats() -> dict:
+    """Counts for the owner's /status."""
+    with _connect() as conn:
+        one = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+        return {
+            "users": one("SELECT COUNT(*) FROM users"),
+            "morning_on": one("SELECT COUNT(*) FROM users WHERE notify_enabled = 1"),
+            "nudge_on": one("SELECT COUNT(*) FROM users WHERE nudge_minutes > 0"),
+            "events": one("SELECT COUNT(*) FROM events"),
+        }
+
+
+def backup(folder: str, stamp: str, keep: int = 7) -> str:
+    """Copy the database to folder/nusmods_bot-<stamp>.db and keep only the newest `keep` copies.
+
+    Uses SQLite's backup API, which makes a consistent copy even while the bot is writing.
+    """
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, f"nusmods_bot-{stamp}.db")
+    source, target = sqlite3.connect(config.DB_PATH), sqlite3.connect(dest)
+    try:
+        source.backup(target)
+    finally:
+        source.close()
+        target.close()
+    for old in sorted(glob.glob(os.path.join(folder, "nusmods_bot-*.db")))[:-keep]:
+        os.remove(old)
+    return dest
 
 
 # ---------- Events the user adds themselves (extra classes, cancellations, deadlines) ----------

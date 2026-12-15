@@ -1,0 +1,159 @@
+"""Owner-only commands, so the bot can be checked and fixed from a phone.
+
+Only the chat whose id is OWNER_CHAT_ID (in .env) can use these. For everyone
+else the commands do nothing at all, as if they didn't exist.
+
+/status   is it running? how many users? when did reminders last run?
+/logs     the last lines of the bot's log (on the server)
+/restart  restart the bot (the server's systemd starts it again)
+/update   pull the newest code from GitHub, install packages, restart
+"""
+
+import asyncio
+import logging
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from html import escape
+
+from telegram import Update
+from telegram.constants import ParseMode
+from telegram.ext import CommandHandler, ContextTypes
+
+import db
+from config import SGT
+
+log = logging.getLogger(__name__)
+
+STARTED_AT = time.monotonic()
+last_tick: datetime | None = None  # when the every-minute reminder job last ran
+
+# Don't flood the owner with crash messages: at most one every 10 minutes.
+ALERT_GAP = 600
+_last_alert: float | None = None
+
+
+def owner_id() -> int | None:
+    value = os.getenv("OWNER_CHAT_ID", "").strip()
+    return int(value) if value.lstrip("-").isdigit() else None
+
+
+def is_owner(update: Update) -> bool:
+    return update.effective_chat is not None and update.effective_chat.id == owner_id()
+
+
+def _commit() -> str:
+    """The git commit the bot is running, e.g. '320600f'."""
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5
+        ).stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _duration(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    days, minutes = divmod(minutes, 60 * 24)
+    hours, minutes = divmod(minutes, 60)
+    return f"{days}d {hours}h {minutes}m" if days else f"{hours}h {minutes}m"
+
+
+async def alert(bot, text: str) -> None:
+    """DM the owner about a problem (rate-limited). Never raises."""
+    global _last_alert
+    owner = owner_id()
+    if owner is None or (_last_alert is not None and time.monotonic() - _last_alert < ALERT_GAP):
+        return
+    _last_alert = time.monotonic()
+    try:
+        await bot.send_message(owner, f"🚨 <b>Bot problem</b>\n<code>{escape(text[:3000])}</code>", parse_mode=ParseMode.HTML)
+    except Exception:
+        log.exception("Couldn't send alert to owner")
+
+
+async def announce_start(bot) -> None:
+    """Tell the owner the bot (re)started, so a crash-restart never goes unnoticed."""
+    owner = owner_id()
+    if owner is None:
+        return
+    try:
+        await bot.send_message(owner, f"🟢 Bot started · <code>{_commit()}</code>", parse_mode=ParseMode.HTML)
+    except Exception:
+        log.exception("Couldn't send start message to owner")
+
+
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update):
+        return
+    stats = db.stats()
+    if last_tick is None:
+        tick = "not yet"
+    else:
+        tick = f"{int((datetime.now(SGT) - last_tick).total_seconds())}s ago"
+    size_kb = os.path.getsize(db.config.DB_PATH) // 1024 if os.path.exists(db.config.DB_PATH) else 0
+    await update.effective_message.reply_text(
+        "🛠 <b>Bot status</b>\n"
+        f"🟢 Up for {_duration(time.monotonic() - STARTED_AT)} · <code>{_commit()}</code>\n"
+        f"⏱ Reminder check ran {tick}\n\n"
+        f"👥 <b>{stats['users']}</b> users\n"
+        f"☀️ {stats['morning_on']} with morning message · ⏰ {stats['nudge_on']} with nudges\n"
+        f"➕ {stats['events']} added events\n"
+        f"💾 Database {size_kb} KB\n"
+        f"🕒 {datetime.now(SGT):%a %d %b %H:%M} SGT",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def logs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update):
+        return
+    try:
+        out = subprocess.run(
+            ["journalctl", "-u", "nusmods-bot", "-n", "25", "--no-pager", "-o", "short"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    text = out.strip()[-3500:] or "No logs found (logs only work on the server)."
+    await update.effective_message.reply_text(f"<pre>{escape(text)}</pre>", parse_mode=ParseMode.HTML)
+
+
+async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update):
+        return
+    await update.effective_message.reply_text("🔄 Restarting… you'll get a 🟢 message when I'm back.")
+    # Stop cleanly; systemd (Restart=always) starts the bot again a few seconds later.
+    context.application.stop_running()
+
+
+async def update_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update):
+        return
+    message = await update.effective_message.reply_text("⬇️ Pulling the newest code from GitHub…")
+    steps = [
+        ["git", "pull", "--ff-only"],
+        [sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+    ]
+    for step in steps:
+        result = await asyncio.to_thread(subprocess.run, step, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            await message.edit_text(
+                f"❌ <code>{escape(' '.join(step[:3]))}</code> failed, still running the old code:\n"
+                f"<pre>{escape((result.stderr or result.stdout)[-2000:])}</pre>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+    await message.edit_text("✅ Updated. Restarting… you'll get a 🟢 message when I'm back.")
+    context.application.stop_running()
+
+
+def handlers() -> list:
+    return [
+        CommandHandler("status", status),
+        CommandHandler("logs", logs),
+        CommandHandler("restart", restart),
+        CommandHandler("update", update_code),
+    ]
