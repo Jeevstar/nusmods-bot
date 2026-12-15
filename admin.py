@@ -206,13 +206,22 @@ HEALTH_SETTING = "healthcheck_url"
 PING_EVERY = 5  # minutes (set the check's period to 5 min on healthchecks.io)
 
 
+_last_ping: datetime | None = None
+
+
 async def ping_health(now: datetime) -> None:
-    """Called every minute; pings every PING_EVERY minutes. Never raises."""
-    if now.minute % PING_EVERY:
+    """Called every minute; pings once PING_EVERY minutes have passed since the last ping. Never raises.
+
+    (Not "when the minute is :00, :05…": if a busy minute like 8:00 is skipped,
+    that would leave a 10-minute gap. This way a skip only delays the ping a minute.)
+    """
+    global _last_ping
+    if _last_ping is not None and now - _last_ping < timedelta(minutes=PING_EVERY) - timedelta(seconds=30):
         return
     url = db.get_setting(HEALTH_SETTING)
     if not url:
         return
+    _last_ping = now
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             await client.get(url)
@@ -234,7 +243,9 @@ async def healthcheck_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             await update.effective_message.reply_text("That doesn't look like a ping URL (https://hc-ping.com/...).")
             return
         db.set_setting(HEALTH_SETTING, arg)
-        await ping_health(datetime.now(SGT).replace(minute=0))  # ping right away so the check turns green
+        global _last_ping
+        _last_ping = None
+        await ping_health(datetime.now(SGT))  # ping right away so the check turns green
         await update.effective_message.reply_text(
             "✅ Dead-bot alarm on. I ping every 5 min; if I go quiet, healthchecks.io emails you."
         )

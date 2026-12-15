@@ -54,7 +54,8 @@ def test_health_ping_every_5_minutes_only_when_set(temp_db, monkeypatch):
             pinged.append(url)
 
     monkeypatch.setattr(admin.httpx, "AsyncClient", FakeClient)
-    at = lambda minute: datetime(2027, 1, 11, 9, minute, tzinfo=SGT)  # noqa: E731
+    monkeypatch.setattr(admin, "_last_ping", None)
+    at = lambda minute: datetime(2027, 1, 11, 9, minute, 5, tzinfo=SGT)  # noqa: E731
 
     asyncio.run(admin.ping_health(at(0)))
     assert pinged == []  # no URL set yet
@@ -62,7 +63,31 @@ def test_health_ping_every_5_minutes_only_when_set(temp_db, monkeypatch):
     db.set_setting("healthcheck_url", "https://hc-ping.com/abc")
     for minute in range(10):
         asyncio.run(admin.ping_health(at(minute)))
-    assert pinged == ["https://hc-ping.com/abc"] * 2  # minutes 0 and 5
+    assert len(pinged) == 2  # minutes 0 and 5
+
+
+def test_skipped_minute_only_delays_ping(temp_db, monkeypatch):
+    pinged = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url):
+            pinged.append(url)
+
+    monkeypatch.setattr(admin.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(admin, "_last_ping", None)
+    db.set_setting("healthcheck_url", "https://hc-ping.com/abc")
+    for minute in [0, 1, 2, 3, 4, 6, 7]:  # the busy minute 5 was skipped
+        asyncio.run(admin.ping_health(datetime(2027, 1, 11, 8, minute, 5, tzinfo=SGT)))
+    assert len(pinged) == 2  # minute 0, then minute 6 (not 10)
 
     db.set_setting("healthcheck_url", None)
     assert db.get_setting("healthcheck_url") is None
