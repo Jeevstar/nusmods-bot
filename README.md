@@ -15,6 +15,9 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 - 🗓️ Sunday 8pm preview of the week ahead: class count, busiest day, public holidays, deadlines (`/weekly`)
 - 🔔 Change alerts: every night the bot re-checks NUSMods, and if a class's room or time changed it updates your schedule and tells you
 - 🎉 Knows Singapore public holidays: no wrong reminders
+- ⏭ `/next`: the class you're in now and the next one, with time left and venue
+- One-tap menu at the bottom of the chat: Today · Next class · Week · Add · Help
+- 💬 `/feedback` goes straight to the developer; `/updates off` mutes feature announcements
 - `/mymodules`, `/clear` (deletes your data)
 
 ## Status

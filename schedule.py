@@ -5,7 +5,7 @@ Anything that comes from outside (venue names etc.) goes through html.escape,
 so a stray "<" or "&" can't break the message.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 
 from config import PUBLIC_HOLIDAYS
@@ -238,6 +238,61 @@ def format_timetable(lessons: list[dict]) -> str:
     # A blank line between days. (Telegram drops a single line break right after
     # a quote block, so a plain "\n" would glue the next heading onto the card.)
     return "\n\n".join(parts) if parts else "No lessons found in your timetable."
+
+
+def find_now_and_next(
+    lessons: list[dict], events: list[dict], now: datetime, sem_start: date, days_ahead: int = 150
+) -> tuple[tuple[date, dict] | None, tuple[date, dict] | None]:
+    """(class happening right now, next class to start), each as (date, lesson) or None.
+
+    Looks up to `days_ahead` days ahead (far enough to reach Week 1 from the holidays),
+    counting extra classes and skipping cancelled ones and holidays.
+    """
+    current = upcoming = None
+    for offset in range(days_ahead):
+        day = now.date() + timedelta(days=offset)
+        for lesson in active(day_lessons(lessons, events, day, sem_start)):
+            start = datetime(day.year, day.month, day.day, int(lesson["startTime"][:2]),
+                             int(lesson["startTime"][2:]), tzinfo=now.tzinfo)
+            end = datetime(day.year, day.month, day.day, int(lesson["endTime"][:2]),
+                           int(lesson["endTime"][2:]), tzinfo=now.tzinfo)
+            if end <= now:
+                continue  # already over
+            if start <= now:
+                current = current or (day, lesson)
+                continue
+            return current, (day, lesson)
+    return current, upcoming
+
+
+def _until(start: datetime, now: datetime) -> str:
+    """'in 47 min', 'today at 14:00 · in 2 h 5 min', 'tomorrow at 09:00', 'Mon 18 Jan at 09:00 · in 5 days'."""
+    minutes = -(-int((start - now).total_seconds()) // 60)  # round up: 46.5 min → "47 min"
+    at = f"{start:%H:%M}"
+    if minutes < 60:
+        return f"in <b>{minutes} min</b>"
+    if start.date() == now.date():
+        hours, mins = divmod(minutes, 60)
+        return f"today at <b>{at}</b> · in {hours} h {mins} min" if mins else f"today at <b>{at}</b> · in {hours} h"
+    days = (start.date() - now.date()).days
+    if days == 1:
+        return f"tomorrow at <b>{at}</b>"
+    return f"{start:%a} {start.day} {start:%b} at <b>{at}</b> · in {days} days"
+
+
+def format_now_and_next(current, upcoming, now: datetime) -> str:
+    parts = []
+    if current:
+        _, lesson = current
+        parts.append(f"🟢 <b>Now</b> · until {_time(lesson['endTime'])}\n{card([lesson])}")
+    if upcoming:
+        day, lesson = upcoming
+        start = datetime(day.year, day.month, day.day, int(lesson["startTime"][:2]),
+                         int(lesson["startTime"][2:]), tzinfo=now.tzinfo)
+        parts.append(f"⏭ <b>Next class</b> {_until(start, now)}\n{card([lesson])}")
+    if not parts:
+        return "🎉 No more classes coming up. Enjoy!"
+    return "\n\n".join(parts)
 
 
 def week_monday(any_day: date) -> date:

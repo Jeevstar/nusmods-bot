@@ -19,7 +19,8 @@ def test_stats(temp_db):
     db.save_timetable(2, 2, [])
     db.set_nudge_minutes(2, 0)
     db.add_event(1, "deadline", "CS1231", "2027-01-20", title="PS3", start="2359")
-    assert db.stats() == {"users": 2, "morning_on": 2, "nudge_on": 1, "events": 1}
+    assert db.stats() == {"users": 2, "morning_on": 2, "nudge_on": 1, "weekly_on": 2, "events": 1,
+                          "active_today": 0, "active_week": 0}
 
 
 def test_backup_keeps_only_newest(temp_db):

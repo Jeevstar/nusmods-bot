@@ -6,6 +6,7 @@ is on (the "state"), so their next tap or message goes to the right function.
 What they've answered so far is kept in context.user_data["add"].
 """
 
+import re
 import warnings
 from datetime import date, datetime, timedelta
 from html import escape
@@ -25,6 +26,7 @@ from telegram.warnings import PTBUserWarning
 import db
 import events
 from config import SEMESTER_START, SGT
+from keyboards import BTN_ADD, BTN_HELP, BTN_NEXT, BTN_TODAY, BTN_WEEK
 from schedule import lesson_key, lessons_on
 
 # The questions, in the order they can be asked.
@@ -306,13 +308,18 @@ async def abort(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 def add_conversation() -> ConversationHandler:
-    text = filters.TEXT & ~filters.COMMAND
+    # Typed answers, but not taps on the bottom menu (those still work mid-/add).
+    menu = filters.Regex("^(" + "|".join(re.escape(b) for b in (BTN_TODAY, BTN_NEXT, BTN_WEEK, BTN_ADD, BTN_HELP)) + ")$")
+    text = filters.TEXT & ~filters.COMMAND & ~menu
     tapped = CallbackQueryHandler
     # PTB warns that button taps are tracked per chat, not per message. Per chat is
     # what we want (one /add at a time per person), so hide that warning.
     warnings.filterwarnings("ignore", message="If 'per_message=False'", category=PTBUserWarning)
     return ConversationHandler(
-        entry_points=[CommandHandler("add", start_add)],
+        entry_points=[
+            CommandHandler("add", start_add),
+            MessageHandler(filters.Regex(f"^{re.escape(BTN_ADD)}$"), start_add),
+        ],
         states={
             TYPE: [tapped(chose_type, pattern=r"^add:type:")],
             MODULE: [tapped(chose_module, pattern=r"^add:mod:")],

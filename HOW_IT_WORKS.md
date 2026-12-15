@@ -32,6 +32,7 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
 | `weekly.py` | Sunday night week preview | Reuses the same day-merging as `/today`, so holidays, extra and cancelled classes are counted correctly |
 | `changes.py` | Nightly NUSMods change check | Downloads each module **once** for all users, rebuilds lessons, compares, and explains the difference |
+| `community.py` | `/feedback`, owner `/reply` and `/broadcast`, `/updates`, activity tracking | Broadcast shows a **preview with a confirm button** first; sends slowly (Telegram rate limits) and stops messaging people who blocked the bot |
 | `admin.py` | Owner-only `/status` `/logs` `/restart` `/update`, crash alerts | Checks the chat id against `OWNER_CHAT_ID`; rate-limits alerts |
 | `deploy/` | Server setup: systemd service, setup and update scripts | systemd keeps the bot running and restarts it on crash or reboot |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
@@ -121,6 +122,14 @@ Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* send
 ### How do change alerts work without hammering the NUSMods API?
 
 At 3am, `changes.check_all` collects every module code across all users into a **set** (so CS1231 is downloaded once even if 100 people take it), fetches them at most 4 at a time (a semaphore), bypassing the in-memory cache. For each user it rebuilds their lessons from the class numbers they picked and compares old vs new per class: day/time, venue, weeks. Safety rules: if NUSMods is down, the old lessons are kept (never wipe someone's timetable because of a network error), and a class that disappeared is flagged so the user is told **once**, not every night.
+
+### How do you measure usage without tracking people?
+
+A handler in **group -1** (runs before all others) saves only *today's date* as `last_active` for the user, at most one write per user per day. `/status` then counts users active today and in the last 7 days. No messages, commands or timestamps are stored, so the numbers are honest for a resume ("X% weekly active") without collecting anything personal.
+
+### How does the bottom menu work?
+
+A `ReplyKeyboardMarkup` replaces the phone keyboard with buttons. Tapping one just sends its text (e.g. "📅 Today"), and a `MessageHandler` with an exact-match regex maps it to the same function as `/today`. The `/add` conversation ignores these texts, so tapping the menu mid-/add doesn't get mistaken for an answer.
 
 ### How is it hosted, and what happens if it crashes?
 

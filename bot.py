@@ -24,6 +24,7 @@ from telegram.ext import (
 import addflow
 import admin
 import changes
+import community
 import db
 import keyboards
 import nusmods
@@ -50,6 +51,7 @@ log = logging.getLogger(__name__)
 # The list shown when a user types "/" in the chat.
 COMMANDS = [
     BotCommand("today", "Your classes today"),
+    BotCommand("next", "Your next class and where it is"),
     BotCommand("tomorrow", "Your classes tomorrow"),
     BotCommand("week", "Your classes this week"),
     BotCommand("add", "Add an extra class, deadline or cancelled class"),
@@ -61,6 +63,7 @@ COMMANDS = [
     BotCommand("module", "Look up a module, e.g. /module CS1010"),
     BotCommand("import", "Save your timetable from a NUSMods link"),
     BotCommand("help", "What I can do"),
+    BotCommand("feedback", "Send a bug report or idea to the developer"),
     BotCommand("clear", "Delete your saved data"),
 ]
 
@@ -73,6 +76,7 @@ HOW_TO_IMPORT = (
 HELP_TEXT = (
     "<b>📅 Your schedule</b>\n"
     "/today · /tomorrow · /week\n"
+    "/next: your next class and where it is\n"
     "<i>Use the buttons under each message to flip between days and weeks.</i>\n\n"
     "<b>➕ Changes and deadlines</b>\n"
     "/add: extra class, deadline, or a cancelled class\n"
@@ -97,6 +101,9 @@ HELP_TEXT = (
     "<b>⚙️ Setup</b>\n"
     "Paste your NUSMods link any time to update your timetable.\n"
     "/clear: delete everything I saved about you\n\n"
+    "<b>💬 Talk to us</b>\n"
+    "/feedback: bugs, ideas, anything\n"
+    "/updates off: no news about new features\n\n"
     "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>"
 )
 
@@ -162,7 +169,7 @@ async def show_day(update: Update, day: date) -> None:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     name = escape(update.effective_user.first_name or "there")
     if db.get_timetable(update.effective_chat.id) is not None:
-        await reply(update, f"👋 <b>Welcome back, {name}!</b>")
+        await reply(update, f"👋 <b>Welcome back, {name}!</b>", keyboards.main_menu())
         await show_day(update, today_sg())
         return
     await reply(
@@ -177,7 +184,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await reply(update, HELP_TEXT)
+    await reply(update, HELP_TEXT, keyboards.main_menu())
 
 
 async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -186,6 +193,21 @@ async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_day(update, today_sg() + timedelta(days=1))
+
+
+async def next_class(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/next or the ⏭ button: the class happening now (if any) and the next one."""
+    loaded = load_timetable(update.effective_chat.id)
+    if isinstance(loaded, str):
+        await reply(update, loaded)
+        return
+    lessons, sem_start = loaded
+    now = datetime.now(SGT)
+    events = db.get_events(
+        update.effective_chat.id, now.date().isoformat(), (now.date() + timedelta(days=150)).isoformat()
+    )
+    current, upcoming = schedule.find_now_and_next(lessons, events, now, sem_start)
+    await reply(update, schedule.format_now_and_next(current, upcoming, now))
 
 
 async def week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -311,6 +333,8 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         ]]
     )
     await status.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=buttons)
+    # The bottom menu can't be attached to an edited message, so it comes in its own short one.
+    await reply(update, "👇 Your shortcut buttons are below. Tap them anytime!", keyboards.main_menu())
 
 
 async def my_modules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -505,6 +529,8 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Copy .env.example to .env and add your token.")
 
     app = Application.builder().token(TOKEN).post_init(set_up_profile).build()
+    # Group -1 runs before everything else: notes the date a user was last active.
+    app.add_handler(community.activity_tracker(), group=-1)
     # /add goes first, so while someone is mid-/add their typed answers go to it.
     app.add_handler(addflow.add_conversation())
     for handler in addflow.events_handlers():
@@ -520,6 +546,17 @@ def main() -> None:
     app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CommandHandler("nudge", nudge))
     app.add_handler(CommandHandler("weekly", weekly_command))
+    app.add_handler(CommandHandler("next", next_class))
+    for handler in community.handlers():  # /feedback /reply /broadcast /updates
+        app.add_handler(handler)
+    # The bottom menu buttons send their text; map each one to its command.
+    for label, handler in (
+        (keyboards.BTN_TODAY, today),
+        (keyboards.BTN_NEXT, next_class),
+        (keyboards.BTN_WEEK, week),
+        (keyboards.BTN_HELP, help_command),
+    ):
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(label)}$"), handler))
     app.add_handler(CommandHandler("clear", clear))
     for handler in admin.handlers():  # owner-only: /status /logs /restart /update
         app.add_handler(handler)

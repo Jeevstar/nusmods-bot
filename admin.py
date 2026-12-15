@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 
 from telegram import Update
@@ -88,7 +88,10 @@ async def announce_start(bot) -> None:
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update):
         return
-    stats = db.stats()
+    today = datetime.now(SGT).date()
+    stats = db.stats(today.isoformat(), (today - timedelta(days=6)).isoformat())
+    users = stats["users"] or 1  # avoid dividing by zero
+    pct = lambda n: f"{round(100 * n / users)}%"  # noqa: E731
     if last_tick is None:
         tick = "not yet"
     else:
@@ -99,7 +102,9 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"🟢 Up for {_duration(time.monotonic() - STARTED_AT)} · <code>{_commit()}</code>\n"
         f"⏱ Reminder check ran {tick}\n\n"
         f"👥 <b>{stats['users']}</b> users\n"
-        f"☀️ {stats['morning_on']} with morning message · ⏰ {stats['nudge_on']} with nudges\n"
+        f"🔥 {stats['active_week']} active this week ({pct(stats['active_week'])}) · {stats['active_today']} today\n"
+        f"☀️ Morning {pct(stats['morning_on'])} · ⏰ Nudges {pct(stats['nudge_on'])} · "
+        f"🗓️ Sunday {pct(stats['weekly_on'])}\n"
         f"➕ {stats['events']} added events\n"
         f"💾 Database {size_kb} KB\n"
         f"🕒 {datetime.now(SGT):%a %d %b %H:%M} SGT",

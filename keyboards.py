@@ -12,7 +12,24 @@ the message to show the new day or week.
 
 from datetime import date, timedelta
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+
+# The menu that sits where the phone keyboard normally is. Tapping a button just
+# sends its text as a message, and bot.py maps each text to a command.
+BTN_TODAY = "📅 Today"
+BTN_NEXT = "⏭ Next class"
+BTN_WEEK = "🗓️ Week"
+BTN_ADD = "➕ Add"
+BTN_HELP = "❓ Help"
+
+
+def main_menu() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        [[BTN_TODAY, BTN_NEXT, BTN_WEEK], [BTN_ADD, BTN_HELP]],
+        resize_keyboard=True,  # small buttons, not half the screen
+        is_persistent=True,  # stays visible instead of hiding behind a keyboard icon
+        input_field_placeholder="Tap a button, or paste your NUSMods link",
+    )
 
 
 def day_buttons(day: date) -> InlineKeyboardMarkup:

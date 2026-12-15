@@ -62,6 +62,8 @@ _NEW_COLUMNS = {
     "last_nudge": "TEXT",  # start of the last class nudged, e.g. 2027-01-11T09:00
     "weekly_enabled": "INTEGER NOT NULL DEFAULT 1",  # Sunday night week preview on/off
     "last_weekly": "TEXT",  # date of the last Sunday preview check
+    "updates_enabled": "INTEGER NOT NULL DEFAULT 1",  # announcements from /broadcast on/off
+    "last_active": "TEXT",  # date the user last used the bot (only the date, for usage stats)
 }
 
 
@@ -253,16 +255,45 @@ def delete_user(chat_id: int) -> bool:
     return deleted > 0
 
 
-def stats() -> dict:
-    """Counts for the owner's /status."""
+def stats(today: str | None = None, week_ago: str | None = None) -> dict:
+    """Counts for the owner's /status. Dates are 'YYYY-MM-DD' for the activity counts."""
     with _connect() as conn:
-        one = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+        one = lambda sql, *args: conn.execute(sql, args).fetchone()[0]  # noqa: E731
         return {
             "users": one("SELECT COUNT(*) FROM users"),
             "morning_on": one("SELECT COUNT(*) FROM users WHERE notify_enabled = 1"),
             "nudge_on": one("SELECT COUNT(*) FROM users WHERE nudge_minutes > 0"),
+            "weekly_on": one("SELECT COUNT(*) FROM users WHERE weekly_enabled = 1"),
             "events": one("SELECT COUNT(*) FROM events"),
+            "active_today": one("SELECT COUNT(*) FROM users WHERE last_active = ?", today or ""),
+            "active_week": one("SELECT COUNT(*) FROM users WHERE last_active >= ?", week_ago or "9999"),
         }
+
+
+def touch(chat_id: int, today: str) -> None:
+    """Remember that a user used the bot today (only the date). Skips the write if already done today."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET last_active = ? WHERE chat_id = ? AND (last_active IS NULL OR last_active != ?)",
+            (today, chat_id, today),
+        )
+
+
+def broadcast_targets() -> list[int]:
+    """Everyone who hasn't turned off announcements."""
+    with _connect() as conn:
+        return [r[0] for r in conn.execute("SELECT chat_id FROM users WHERE updates_enabled = 1")]
+
+
+def get_updates(chat_id: int) -> bool | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT updates_enabled FROM users WHERE chat_id = ?", (chat_id,)).fetchone()
+    return None if row is None else bool(row[0])
+
+
+def set_updates(chat_id: int, enabled: bool) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET updates_enabled = ? WHERE chat_id = ?", (int(enabled), chat_id))
 
 
 def backup(folder: str, stamp: str, keep: int = 7) -> str:
