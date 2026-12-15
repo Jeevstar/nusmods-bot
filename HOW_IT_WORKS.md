@@ -32,6 +32,9 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
 | `weekly.py` | Sunday night week preview | Reuses the same day-merging as `/today`, so holidays, extra and cancelled classes are counted correctly |
 | `changes.py` | Nightly NUSMods change check | Downloads each module **once** for all users, rebuilds lessons, compares, and explains the difference |
+| `venues.py` + `data/venues.json` | Maps links and walking times | **Haversine formula** for distance between two GPS points, × 1.25 for real paths, ÷ 80 m/min walking |
+| `weather.py` | Rain line in the morning message | One download shared by everyone (30-min cache); if it fails, the message just goes out without it |
+| `demo.py` | `/demo` and `/privacy` | The demo is built by the *real* functions from a fake timetable, so it can never drift from what users actually get |
 | `community.py` | `/feedback`, owner `/reply` and `/broadcast`, `/updates`, activity tracking | Broadcast shows a **preview with a confirm button** first; sends slowly (Telegram rate limits) and stops messaging people who blocked the bot |
 | `admin.py` | Owner-only `/status` `/logs` `/restart` `/update`, crash alerts | Checks the chat id against `OWNER_CHAT_ID`; rate-limits alerts |
 | `deploy/` | Server setup: systemd service, setup and update scripts | systemd keeps the bot running and restarts it on crash or reboot |
@@ -122,6 +125,14 @@ Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* send
 ### How do change alerts work without hammering the NUSMods API?
 
 At 3am, `changes.check_all` collects every module code across all users into a **set** (so CS1231 is downloaded once even if 100 people take it), fetches them at most 4 at a time (a semaphore), bypassing the in-memory cache. For each user it rebuilds their lessons from the class numbers they picked and compares old vs new per class: day/time, venue, weeks. Safety rules: if NUSMods is down, the old lessons are kept (never wipe someone's timetable because of a network error), and a class that disappeared is flagged so the user is told **once**, not every night.
+
+### How does the far-venue warning decide when to warn?
+
+When a reminder fires, `venues.previous_class` finds the class that ends at most 30 min before this one. If the estimated walk is at least 8 minutes **and** longer than the gap between the classes, the reminder adds "~13 min walk from LT27, leave as soon as MA1521 ends". Back-to-back classes in the same building never trigger it.
+
+### Why is a weather failure not an error?
+
+Rain is a nice extra, the schedule is the point. `weather.get_periods` catches every error and returns an empty list, so a data.gov.sg outage can never stop anyone's morning message. Tests replace it with a fake (in `conftest.py`) so they never depend on the internet.
 
 ### How do you measure usage without tracking people?
 

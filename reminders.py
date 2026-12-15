@@ -11,6 +11,8 @@ from telegram.ext import ContextTypes
 import admin
 import db
 import events
+import venues
+import weather
 import weekly
 from config import SEMESTER_START, SGT
 from events import parse_time  # noqa: F401  (bot.py uses reminders.parse_time for /notify)
@@ -36,8 +38,10 @@ def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
     return scheduled <= now < scheduled + CATCH_UP
 
 
-def morning_text(lessons: list[dict], day: date, sem_start: date, day_events: list[dict] = ()) -> str:
-    """The morning message itself. Used by the real 8am job and by /notify test."""
+def morning_text(
+    lessons: list[dict], day: date, sem_start: date, day_events: list[dict] = (), rain: str | None = None
+) -> str:
+    """The morning message itself. Used by the real 8am job, /notify test and the demo."""
     day_events = list(day_events)
     todays = active(day_lessons(lessons, day_events, day, sem_start))
     deadlines = deadlines_on(day_events, day)
@@ -46,7 +50,17 @@ def morning_text(lessons: list[dict], day: date, sem_start: date, day_events: li
         greeting += " " + summary_line(todays)
     if deadlines:
         greeting += f" 📝 {len(deadlines)} due today."
+    if rain:
+        greeting += "\n" + rain
     return greeting + "\n\n" + format_day(lessons, day, sem_start, day_events)
+
+
+def class_window(todays: list[dict], day: date, tz) -> tuple[datetime, datetime]:
+    """From the first class's start to the last class's end (when rain would matter)."""
+    start = min(l["startTime"] for l in todays)
+    end = max(l["endTime"] for l in todays)
+    at = lambda hhmm: datetime(day.year, day.month, day.day, int(hhmm[:2]), int(hhmm[2:]), tzinfo=tz)  # noqa: E731
+    return at(start), at(end)
 
 
 def next_class_day(lessons: list[dict], from_day: date, sem_start: date) -> date | None:
@@ -121,7 +135,10 @@ async def morning_check(bot, now: datetime) -> None:
         if not has_classes and not deadlines_on(todays_events, today):
             continue  # nothing on today (weekend, recess, before the semester...): stay quiet
 
-        text = morning_text(user.lessons, today, sem_start, todays_events)
+        rain = None
+        if has_classes:  # only worth it if they're going out
+            rain = weather.rain_line(await weather.get_periods(), *class_window(has_classes, today, now.tzinfo))
+        text = morning_text(user.lessons, today, sem_start, todays_events, rain)
         await _send(bot, user.chat_id, text, reply_markup=day_buttons(today))
 
 
@@ -153,14 +170,18 @@ def due_nudge(
     return None
 
 
-def nudge_text(starting: list[dict], now: datetime) -> str:
+def nudge_text(starting: list[dict], now: datetime, previous: dict | None = None) -> str:
+    """The reminder. `previous` is the class just before (for the far-venue warning)."""
     start = starting[0]["startTime"]
     start_at = now.replace(hour=int(start[:2]), minute=int(start[2:]), second=0, microsecond=0)
     minutes_left = max(1, round((start_at - now).total_seconds() / 60))
     header = f"⏰ <b>In {minutes_left} min</b>"
     if len(starting) > 1:
         header += f" · {len(starting)} classes at the same time"
-    return header + "\n" + card(starting)
+    text = header + "\n" + card(starting)
+    if warning := venues.far_warning(previous, starting[0]):
+        text += "\n" + warning
+    return text
 
 
 async def nudge_check(bot, now: datetime) -> None:
@@ -175,7 +196,11 @@ async def nudge_check(bot, now: datetime) -> None:
             continue
         key, starting = due
         db.mark_nudged(user.chat_id, key)  # mark first: never send twice
-        await _send(bot, user.chat_id, nudge_text(starting, now))
+        todays = active(day_lessons(user.lessons, todays_events, now.date(), sem_start))
+        previous = venues.previous_class(todays, starting[0])
+        await _send(
+            bot, user.chat_id, nudge_text(starting, now, previous), reply_markup=venues.map_buttons(starting)
+        )
 
 
 # ---------- Deadline reminders ----------

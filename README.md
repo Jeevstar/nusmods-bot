@@ -3,6 +3,7 @@
 A Telegram bot that sends NUS students their class schedule and deadline reminders, built on the public [NUSMods API](https://api.nusmods.com/v2/).
 
 > Unofficial student project. Not affiliated with NUS or NUSMods.
+> Venue locations from the open-source [NUSMods](https://github.com/nusmodifications/nusmods) project (MIT licence); weather from [data.gov.sg](https://data.gov.sg).
 
 ## Features
 
@@ -15,6 +16,10 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 - 🗓️ Sunday 8pm preview of the week ahead: class count, busiest day, public holidays, deadlines (`/weekly`)
 - 🔔 Change alerts: every night the bot re-checks NUSMods, and if a class's room or time changed it updates your schedule and tells you
 - 🎉 Knows Singapore public holidays: no wrong reminders
+- 🗺️ Every class reminder has an **Open in Maps** button to the exact venue
+- ⚠️ Far-venue warning: "~13 min walk from LT27, leave as soon as MA1521 ends"
+- ⛈️ Rain alert in the morning message, from Singapore's official forecast (data.gov.sg)
+- 👀 `/demo` shows a sample day before you set anything up; `/privacy` explains what's stored
 - ⏭ `/next`: the class you're in now and the next one, with time left and venue
 - One-tap menu at the bottom of the chat: Today · Next class · Week · Add · Help
 - 💬 `/feedback` goes straight to the developer; `/updates off` mutes feature announcements

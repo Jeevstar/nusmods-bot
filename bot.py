@@ -26,6 +26,7 @@ import admin
 import changes
 import community
 import db
+import demo
 import keyboards
 import nusmods
 import reminders
@@ -64,6 +65,7 @@ COMMANDS = [
     BotCommand("import", "Save your timetable from a NUSMods link"),
     BotCommand("help", "What I can do"),
     BotCommand("feedback", "Send a bug report or idea to the developer"),
+    BotCommand("privacy", "What I save and how to delete it"),
     BotCommand("clear", "Delete your saved data"),
 ]
 
@@ -100,6 +102,8 @@ HELP_TEXT = (
     "/module CS1010: look up any module\n\n"
     "<b>⚙️ Setup</b>\n"
     "Paste your NUSMods link any time to update your timetable.\n"
+    "/demo: see a sample day\n"
+    "/privacy: what I save\n"
     "/clear: delete everything I saved about you\n\n"
     "<b>💬 Talk to us</b>\n"
     "/feedback: bugs, ideas, anything\n"
@@ -179,7 +183,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "just before each class with where it is.\n\n"
         "<b>Set up in 30 seconds:</b>\n"
         f"{HOW_TO_IMPORT}\n\n"
-        "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i>",
+        "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i> /privacy",
+        demo.try_button(),
     )
 
 
@@ -548,6 +553,8 @@ def main() -> None:
     app.add_handler(CommandHandler("weekly", weekly_command))
     app.add_handler(CommandHandler("next", next_class))
     for handler in community.handlers():  # /feedback /reply /broadcast /updates
+        app.add_handler(handler)
+    for handler in demo.handlers():  # /demo, the "Try a demo" button, /privacy
         app.add_handler(handler)
     # The bottom menu buttons send their text; map each one to its command.
     for label, handler in (
