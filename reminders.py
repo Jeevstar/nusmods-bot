@@ -53,7 +53,7 @@ def morning_text(
     if deadlines:
         greeting += f" 📝 {len(deadlines)} due today."
     if rain:
-        greeting += "\n" + rain
+        greeting += "\n\n" + rain
     return greeting + "\n\n" + format_day(lessons, day, sem_start, day_events)
 
 
