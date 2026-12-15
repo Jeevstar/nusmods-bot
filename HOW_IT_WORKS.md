@@ -30,6 +30,8 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `keyboards.py` | The ◀ / ▶ buttons under messages | **Callback data**: each button carries a short string like `day:2027-01-12`; when tapped, `on_button` edits the message in place |
 | `addflow.py` | `/add` and `/events` | **ConversationHandler**: remembers which question each user is on (a "state machine"), so their next tap or message goes to the right function |
 | `events.py` | Reading typed dates/times, deadline timing | Turns messy input ("fri", "20/1", "2pm-4pm") into exact values; pure functions, heavily tested |
+| `admin.py` | Owner-only `/status` `/logs` `/restart` `/update`, crash alerts | Checks the chat id against `OWNER_CHAT_ID`; rate-limits alerts |
+| `deploy/` | Server setup: systemd service, setup and update scripts | systemd keeps the bot running and restarts it on crash or reboot |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
 | `tests/` | Automated checks (`pytest`) | Each test sets up input, runs one function, checks the output |
 
@@ -113,6 +115,22 @@ Each deadline has two flags, `reminded_24h` and `reminded_2h`, set *before* send
 ### Why can't one user delete another user's events?
 
 `DELETE ... WHERE id = ? AND chat_id = ?`. The button only carries the event id, which someone could guess, so the query also checks it belongs to the person tapping.
+
+### How is it hosted, and what happens if it crashes?
+
+A Linux server (Azure VM) runs the bot as a **systemd service** (`deploy/nusmods-bot.service`). systemd starts it on boot and restarts it 10 seconds after any crash (`Restart=always`). That's also how `/restart` works: the bot just exits cleanly, and systemd starts it again. On every start the bot DMs the owner 🟢, so a crash-and-restart never goes unnoticed, and errors DM the owner 🚨 (rate-limited so a repeating bug can't spam).
+
+### Why polling instead of a webhook?
+
+Polling (the bot asks Telegram "anything new?") needs no open ports, no domain and no HTTPS certificate: the server only makes outgoing connections. The only open port is SSH, which only accepts the owner's key, and fail2ban blocks repeated attempts. A webhook would scale better for huge bots, but polling is simpler and safer at this size.
+
+### How is the database protected?
+
+A job at 4am copies the SQLite file to `backups/` with SQLite's **backup API** (a plain file copy could catch the file mid-write and be corrupt), keeping 7 days. The token lives only in `.env` on the server (permissions `600`, never in git).
+
+### Why can only one person use /status, /update?
+
+`admin.is_owner` checks the sender's chat id against `OWNER_CHAT_ID` in `.env`. For anyone else the commands silently do nothing, so they aren't even discoverable.
 
 ## Things to try, to check you understand
 

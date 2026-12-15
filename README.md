@@ -16,7 +16,7 @@ A Telegram bot that sends NUS students their class schedule and deadline reminde
 
 ## Status
 
-🚧 Next: hosting so it runs 24/7.
+✅ Running 24/7 on a Linux server (Azure, systemd service with auto-restart, nightly backups, crash alerts to the owner). See [deploy/README.md](deploy/README.md).
 
 ## Tests
 
