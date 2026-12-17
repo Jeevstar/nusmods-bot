@@ -389,8 +389,13 @@ def events_message(chat_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
             "📋 <b>Things you've added</b>\n\nNothing yet. Use /add for extra classes, deadlines or cancelled classes.",
             None,
         )
-    lines = ["📋 <b>Things you've added</b>", "<i>Tap one to delete it.</i>"]
-    rows = [[B(f"🗑 {describe(e)}", callback_data=f"ev:del:{e['id']}")] for e in upcoming[:30]]
+    # Full details in the text (buttons get cut off on phones), short numbered 🗑 buttons below.
+    shown = upcoming[:30]
+    lines = ["📋 <b>Things you've added</b>", ""]
+    lines += [f"<b>{i}.</b> {escape(describe(e))}" for i, e in enumerate(shown, 1)]
+    lines += ["", "<i>Tap a 🗑 number to delete it.</i>"]
+    buttons = [B(f"🗑 {i}", callback_data=f"ev:del:{e['id']}") for i, e in enumerate(shown, 1)]
+    rows = [buttons[i : i + 5] for i in range(0, len(buttons), 5)]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 

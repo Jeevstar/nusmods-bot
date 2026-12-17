@@ -82,7 +82,7 @@ HELP_TEXT = (
     "/mymodules: your saved modules\n"
     "/module CS1010: look up any module\n\n"
     "<b>⚙️ Setup</b>\n"
-    "Paste your NUSMods link any time to update your timetable.\n"
+    "Paste your NUSMods link any time to update your timetable (your deadlines stay).\n"
     "/demo: see a sample day\n"
     "/privacy: what I save\n"
     "/clear: delete everything I saved about you\n\n"
@@ -272,6 +272,23 @@ async def module_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await reply(update, "\n".join(lines))
 
 
+def kept_events_note(chat_id: int, modules: list[str]) -> str:
+    """After a (re-)import: say that added things were kept, and flag ones for modules no longer taken."""
+    today = datetime.now(SGT).date()
+    upcoming = db.get_events(chat_id, today.isoformat(), (today + timedelta(days=200)).isoformat())
+    if not upcoming:
+        return ""
+    note = f"\n\n📌 Your {len(upcoming)} added {'thing is' if len(upcoming) == 1 else 'things are'} kept (/events)"
+    # Only module codes (like CS1231S) can be "dropped"; names like "CCA" never are.
+    dropped = sorted({
+        e["module"] for e in upcoming
+        if nusmods.MODULE_CODE.match(e["module"]) and e["module"] not in modules
+    })
+    if dropped:
+        note += f"\n🤔 Some are for mods not in your timetable anymore: {escape(', '.join(dropped))}. Delete them in /events if you dropped them."
+    return note
+
+
 async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/import <link>, or just pasting a NUSMods link."""
     # Find the link anywhere in the message, e.g. "here's mine: https://nusmods.com/..."
@@ -321,6 +338,7 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         text += "🔕 Before-class reminders are off (/nudge on)"
     if not_found:
         text += f"\n\n⚠️ Couldn't find these on NUSMods: {escape(', '.join(not_found))}"
+    text += kept_events_note(chat_id, modules)
 
     buttons = InlineKeyboardMarkup(
         [[
@@ -474,11 +492,16 @@ async def send_test_morning(update: Update) -> None:
     if day is None:
         await reply(update, "I couldn't find any upcoming classes in your timetable.")
         return
-    day_events = db.get_events(update.effective_chat.id, day.isoformat())
+    chat_id = update.effective_chat.id
+    day_events = db.get_events(chat_id, day.isoformat())
+    countdown = None
+    if exams.enabled_for(chat_id):
+        week_ahead = db.get_events(chat_id, day.isoformat(), (day + timedelta(days=7)).isoformat())
+        countdown = reminders.test_countdown([e for e in week_ahead if e["kind"] == "test"], day)
     await reply(
         update,
         f"🧪 <i>Preview of your message on {day:%a} {day.day} {day:%b}:</i>\n\n"
-        + reminders.morning_text(lessons, day, sem_start, day_events),
+        + reminders.morning_text(lessons, day, sem_start, day_events, countdown=countdown),
         keyboards.day_buttons(day),
     )
 

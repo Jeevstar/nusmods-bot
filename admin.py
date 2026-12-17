@@ -151,8 +151,16 @@ async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.application.stop_running()
 
 
+STUDENT_UPDATE = (
+    "🔁 <b>Changed your timetable?</b> (new tutorial slot, dropped or added a mod)\n\n"
+    "Just paste your updated NUSMods share link here. Your deadlines, tests and extra classes stay."
+)
+
+
 async def update_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update):
+        # Students try /update to update their timetable, so tell them how.
+        await update.effective_message.reply_text(STUDENT_UPDATE, parse_mode=ParseMode.HTML)
         return
     message = await update.effective_message.reply_text("⬇️ Pulling the newest code from GitHub…")
     steps = [

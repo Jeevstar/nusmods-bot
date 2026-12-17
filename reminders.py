@@ -42,8 +42,24 @@ def is_due(now: datetime, notify_time: str, last_notified: str | None) -> bool:
     return scheduled <= now < scheduled + CATCH_UP
 
 
+def test_countdown(tests: list[dict], day: date) -> str | None:
+    """'⏳ CS1231S Midterm in 3 days · MA1521 Quiz tomorrow' for tests in the next 7 days (not today)."""
+    parts = []
+    for t in sorted(tests, key=lambda t: (t["date"], t["start"] or "")):
+        days = (date.fromisoformat(t["date"]) - day).days
+        if 1 <= days <= 7:
+            when = "tomorrow" if days == 1 else f"in {days} days"
+            parts.append(f"<b>{escape(t['module'])} {escape(t['title'])}</b> {when}")
+    return "⏳ " + " · ".join(parts) if parts else None
+
+
 def morning_text(
-    lessons: list[dict], day: date, sem_start: date, day_events: list[dict] = (), rain: str | None = None
+    lessons: list[dict],
+    day: date,
+    sem_start: date,
+    day_events: list[dict] = (),
+    rain: str | None = None,
+    countdown: str | None = None,
 ) -> str:
     """The morning message itself. Used by the real 8am job, /notify test and the demo."""
     day_events = list(day_events)
@@ -58,6 +74,8 @@ def morning_text(
         greeting += f" 🧪 {escape(tests[0]['module'])} {escape(tests[0]['title'])} today, good luck! 🍀"
     if rain:
         greeting += "\n\n" + rain
+    if countdown:
+        greeting += ("\n" if rain else "\n\n") + countdown
     return greeting + "\n\n" + format_day(lessons, day, sem_start, day_events)
 
 
@@ -155,7 +173,11 @@ async def morning_check(bot, now: datetime) -> None:
         rain = None
         if has_classes:  # only worth it if they're going out
             rain = weather.rain_line(await weather.get_periods(), *class_window(has_classes, today, now.tzinfo))
-        text = morning_text(user.lessons, today, sem_start, todays_events, rain)
+        countdown = None
+        if exams.enabled_for(user.chat_id):  # part of /exams, hidden until it's switched on
+            week_ahead = db.get_events(user.chat_id, today.isoformat(), (today + timedelta(days=7)).isoformat())
+            countdown = test_countdown([e for e in week_ahead if e["kind"] == "test"], today)
+        text = morning_text(user.lessons, today, sem_start, todays_events, rain, countdown)
         await _send(bot, user.chat_id, text, kind="morning", reply_markup=day_buttons(today))
 
 
