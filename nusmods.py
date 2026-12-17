@@ -72,6 +72,28 @@ async def fetch_module(code: str, client: httpx.AsyncClient | None = None, fresh
     return data
 
 
+SHORT_LINK_HOST = "shorten.nusmods.com"  # e.g. https://shorten.nusmods.com?shortUrl=fgnyxr
+
+
+async def resolve_short_link(link: str, client: httpx.AsyncClient | None = None) -> str:
+    """NUSMods' 'shorten link' button gives a short link that redirects to the real
+    share link. Return the real one (or the link unchanged if it isn't a short link)."""
+    if urlparse(link.strip()).netloc.lower() != SHORT_LINK_HOST:
+        return link
+    try:
+        if client is None:
+            async with httpx.AsyncClient(timeout=10) as own_client:
+                response = await own_client.get(link.strip(), follow_redirects=False)
+        else:
+            response = await client.get(link.strip(), follow_redirects=False)
+    except httpx.HTTPError as error:
+        raise BadShareLink("I couldn't open that short link. Try again, or send the full link.") from error
+    target = response.headers.get("location", "")
+    if not target.startswith("https://nusmods.com/"):
+        raise BadShareLink("That short link didn't lead to a timetable. Try sending the full link.")
+    return target
+
+
 def parse_share_link(link: str) -> tuple[int, dict[str, dict[str, str]]]:
     """Read a share link into (semester, {module: {lesson type: class number}}).
 
@@ -93,6 +115,11 @@ def parse_share_link(link: str) -> tuple[int, dict[str, dict[str, str]]]:
     if len(parts) < 2 or parts[0] != "timetable" or parts[1] not in SEMESTERS:
         raise BadShareLink("I couldn't find the semester in that link.")
     semester = SEMESTERS[parts[1]]
+    if len(parts) < 3 or parts[2] != "share" or not parsed.query:
+        # Copied from the browser's address bar: it doesn't contain the classes.
+        raise BadShareLink(
+            "That's the link to the NUSMods page, not your share link (it doesn't have your classes in it)."
+        )
 
     params = parse_qsl(parsed.query, keep_blank_values=True)
     # Modules the user hid on NUSMods shouldn't show up in their schedule.
@@ -158,9 +185,9 @@ async def build_timetable(link: str) -> tuple[int, list[dict], list[str]]:
 
     Returns (semester, lessons, codes that weren't found).
     """
-    semester, modules = parse_share_link(link)
-
     async with httpx.AsyncClient(timeout=15) as client:
+        link = await resolve_short_link(link, client)
+        semester, modules = parse_share_link(link)
         # Fetch all modules at the same time instead of one after another.
         results = await asyncio.gather(
             *(fetch_module(code, client) for code in modules),

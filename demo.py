@@ -49,16 +49,30 @@ def demo_messages() -> list[tuple[str, InlineKeyboardMarkup | None]]:
     ]
 
 
-SET_UP = (
-    "🙌 <b>Want this for your own timetable?</b>\n\n"
-    "1️⃣ Open <a href=\"https://nusmods.com/timetable/sem-2\">NUSMods</a> and plan your timetable\n"
-    "2️⃣ Tap <b>Share/Sync</b> → <b>Copy link</b>\n"
-    "3️⃣ Paste the link here"
+NUSMODS_URL = "https://nusmods.com/timetable/sem-2"
+
+# The setup steps, used everywhere the bot asks for a timetable. Button names match
+# NUSMods' own (its Share/Sync box has a "Telegram" button that sends the link to a chat).
+HOW_TO_IMPORT = (
+    f"1️⃣ Open <a href=\"{NUSMODS_URL}\">NUSMods</a> and pick your Sem 2 classes\n"
+    "2️⃣ Tap <b>Share/Sync</b> (at the top of your timetable)\n"
+    "3️⃣ Tap <b>Telegram</b> → choose <b>NUSMods Helper</b> → Send ✅\n"
+    "<i>Or tap the copy button next to the link, and paste it here.</i>"
 )
+
+SET_UP = "🙌 <b>Want this for your own timetable?</b>\n\n" + HOW_TO_IMPORT
+
+
+def setup_buttons(demo: bool = True) -> InlineKeyboardMarkup:
+    """[🌐 Open NUSMods] (and [👀 Try a demo first]) under setup instructions."""
+    row = [InlineKeyboardButton("🌐 Open NUSMods", url=NUSMODS_URL)]
+    if demo:
+        row.append(InlineKeyboardButton("👀 Try a demo first", callback_data="demo"))
+    return InlineKeyboardMarkup([row])
 
 
 def try_button() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton("👀 Try a demo first", callback_data="demo")]])
+    return setup_buttons()
 
 
 async def show_demo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -68,7 +82,9 @@ async def show_demo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     for text, markup in demo_messages():
         await context.bot.send_message(chat, text, parse_mode=ParseMode.HTML,
                                        disable_web_page_preview=True, reply_markup=markup)
-    await context.bot.send_message(chat, SET_UP, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    await context.bot.send_message(
+        chat, SET_UP, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=setup_buttons(demo=False)
+    )
 
 
 PRIVACY_TEXT = (

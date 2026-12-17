@@ -50,11 +50,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
 
-HOW_TO_IMPORT = (
-    "1️⃣ Open <a href=\"https://nusmods.com/timetable/sem-2\">NUSMods</a> and plan your timetable\n"
-    "2️⃣ Tap <b>Share/Sync</b> → <b>Copy link</b>\n"
-    "3️⃣ Paste the link here"
-)
+HOW_TO_IMPORT = demo.HOW_TO_IMPORT  # the setup steps (one copy, in demo.py)
 
 HELP_TEXT = (
     "<b>📅 Your schedule</b>\n"
@@ -99,7 +95,12 @@ def today_sg() -> date:
 
 
 async def reply(update: Update, text: str, markup=None) -> Message:
-    """Send an HTML message (bold, links...) without big link previews."""
+    """Send an HTML message (bold, links...) without big link previews.
+
+    Any message with the setup steps automatically gets an [🌐 Open NUSMods] button.
+    """
+    if markup is None and HOW_TO_IMPORT in text:
+        markup = demo.setup_buttons(demo=False)
     return await update.effective_message.reply_text(
         text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup
     )
@@ -165,7 +166,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "<b>Set up in 30 seconds:</b>\n"
         f"{HOW_TO_IMPORT}\n\n"
         "<i>Unofficial bot built on the NUSMods API. Not affiliated with NUS or NUSMods.</i> /privacy",
-        demo.try_button(),
+        demo.setup_buttons(),
     )
 
 
@@ -272,6 +273,34 @@ async def module_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await reply(update, "\n".join(lines))
 
 
+def current_semester(today: date) -> int:
+    """The semester people should be planning now: the latest one starting within ~2 months."""
+    soon = today + timedelta(days=60)
+    started = [sem for sem, start in SEMESTER_START.items() if start <= soon]
+    return max(started, key=lambda sem: SEMESTER_START[sem]) if started else min(SEMESTER_START)
+
+
+async def not_understood(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A message the bot has no handler for. Guide the person instead of staying silent."""
+    if db.get_timetable(update.effective_chat.id) is None:
+        await reply(
+            update,
+            "👋 To get started, send me your NUSMods timetable:\n\n" + HOW_TO_IMPORT,
+            demo.setup_buttons(),
+        )
+        return
+    await reply(
+        update,
+        "🤔 Not sure what you mean. Tap a button below, or see /help.\n\n"
+        "<i>Changed your timetable? Just paste your new NUSMods link.</i>",
+        keyboards.main_menu(),
+    )
+
+
+async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await reply(update, "🤔 I don't know that command. Here's what I can do: /help")
+
+
 def kept_events_note(chat_id: int, modules: list[str]) -> str:
     """After a (re-)import: say that added things were kept, and flag ones for modules no longer taken."""
     today = datetime.now(SGT).date()
@@ -305,9 +334,10 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         semester, lessons, not_found = await nusmods.build_timetable(link)
     except nusmods.BadShareLink as error:
         await status.edit_text(
-            f"😕 {escape(str(error))}\n\nIt should look like "
-            "<code>https://nusmods.com/timetable/sem-2/share?...</code>",
+            f"😕 {escape(str(error))}\n\n<b>Here's how to get the right one:</b>\n{HOW_TO_IMPORT}",
             parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=demo.setup_buttons(demo=False),
         )
         return
 
@@ -338,6 +368,13 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         text += "🔕 Before-class reminders are off (/nudge on)"
     if not_found:
         text += f"\n\n⚠️ Couldn't find these on NUSMods: {escape(', '.join(not_found))}"
+    current = current_semester(today_sg())
+    if semester != current:
+        # e.g. they shared last semester's timetable by mistake (NUSMods remembers the last tab)
+        text += (
+            f"\n\n⚠️ <b>That's your Semester {semester} timetable!</b> For Semester {current}, open NUSMods, "
+            f"switch to <b>Sem {current}</b>, and share that link instead."
+        )
     text += kept_events_note(chat_id, modules)
 
     buttons = InlineKeyboardMarkup(
@@ -584,10 +621,15 @@ def main() -> None:
     for handler in admin.handlers():  # owner-only: /status /logs /restart /update
         app.add_handler(handler)
     app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(day|week):"))
-    # A plain message containing a NUSMods timetable link counts as /import.
+    # A plain message containing a NUSMods timetable link (full or shortened) counts as /import.
     app.add_handler(
-        MessageHandler(filters.TEXT & filters.Regex(r"nusmods\.com/timetable/"), import_timetable)
+        MessageHandler(
+            filters.TEXT & filters.Regex(r"(?i)nusmods\.com/timetable/|shorten\.nusmods\.com"), import_timetable
+        )
     )
+    # Anything else: never stay silent (silence feels broken). These go last.
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, not_understood))
+    app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
     app.add_error_handler(on_error)
 
     # Every minute, check whose morning message is due. Checking often (instead of
