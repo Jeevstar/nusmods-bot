@@ -36,7 +36,7 @@ Telegram user ──message──▶ Telegram servers ◀──"anything new?"�
 | `venues.py` + `data/venues.json` | Maps links and walking times | **Haversine formula** for distance between two GPS points, × 1.25 for real paths, ÷ 80 m/min walking |
 | `weather.py` | Rain line in the morning message | One download shared by everyone (30-min cache); if it fails, the message just goes out without it |
 | `demo.py` | `/demo` and `/privacy` | The demo is built by the *real* functions from a fake timetable, so it can never drift from what users actually get |
-| `community.py` | `/feedback`, owner `/reply` and `/broadcast`, `/updates`, activity tracking | Broadcast shows a **preview with a confirm button** first; sends slowly (Telegram rate limits) and stops messaging people who blocked the bot |
+| `community.py` | `/feedback` and answering it, owner `/broadcast`, `/updates`, activity tracking | Broadcast shows a **preview with a confirm button** first; sends slowly (Telegram rate limits) and stops messaging people who blocked the bot |
 | `admin.py` | Owner-only `/status` `/logs` `/restart` `/update`, crash alerts | Checks the chat id against `OWNER_CHAT_ID`; rate-limits alerts |
 | `deploy/` | Server setup: systemd service, setup and update scripts | systemd keeps the bot running and restarts it on crash or reboot |
 | `config.py` | Settings that change each semester | Semester start dates must be updated every semester |
@@ -145,7 +145,7 @@ Rain is a nice extra, the schedule is the point. `weather.get_periods` catches e
 
 ### How do you measure usage without tracking people?
 
-A handler in **group -1** (runs before all others) saves only *today's date* as `last_active` for the user, at most one write per user per day. `/status` then counts users active today and in the last 7 days. No messages, commands or timestamps are stored, so the numbers are honest for a resume ("X% weekly active") without collecting anything personal.
+A handler in **group -2** (runs before the normal ones) saves only *today's date* as `last_active` for the user, at most one write per user per day. `/status` then counts users active today and in the last 7 days. No messages, commands or timestamps are stored, so the numbers are honest for a resume ("X% weekly active") without collecting anything personal.
 
 ### How does the bottom menu work?
 
@@ -165,13 +165,19 @@ It also explains common mistakes instead of failing quietly: a link copied from 
 
 I went through every feature trying to break it, and fixed what I found (all in `tests/test_launch_proofing.py`):
 
-- **Group chats.** A `gatekeeper` handler runs before everything (group -2). Outside private chats it stops every update, so a group can never get someone's timetable saved or receive everyone's reminders. It only replies when someone talks to the bot directly, so it never spams a group. Edited messages are ignored too, so editing an old message doesn't run it again.
+- **Group chats.** A `gatekeeper` handler runs before everything (group -3). Outside private chats it stops every update, so a group can never get someone's timetable saved or receive everyone's reminders. It only replies when someone talks to the bot directly, so it never spams a group. Edited messages are ignored too, so editing an old message doesn't run it again.
 - **Wrong semester.** Sharing a finished semester (NUSMods remembers the last tab you opened) used to *overwrite* the right timetable. Now it isn't saved. Special Terms aren't supported, so they're refused with a clear message.
 - **Nothing silent.** Screenshots get "send the link instead", and stickers or voice notes get the normal help. Modules with no classes are listed after import, so a lesson type the bot couldn't read can't go missing unnoticed.
 - **/add traps.** Pasting your timetable link mid-/add now imports it, instead of saving it as a module name. Typing where a tap was expected gets a hint. A deadline time that has already passed is refused. Tapping a button twice no longer causes an error.
 - **Nightly change alerts** go out silently, since they're sent around 3am. If most modules "change" in one night, that's almost certainly a NUSMods data glitch, so everything is held and the owner is alerted. This is counted **by module, not by user**: a whole cohort takes the same mods, so one real lecture room change should alert nearly everyone.
 - **Telegram rate limits.** If Telegram says "slow down", the reminder waits and retries instead of being dropped. A load test with 180 users all due at 08:00 finishes in about 35 seconds, inside the one-minute tick.
 - **Early classes.** The default 08:00 morning message would arrive as an 08:00 class starts. Now it comes an hour before the first class (never before 06:00).
+
+### Why does /feedback ask a question instead of taking the text directly?
+
+Tapping a command in Telegram's "/" menu sends it immediately, so nobody gets to type anything after it. `/feedback` and `/module` therefore ask, and store "waiting for feedback" in `context.user_data`. A handler in **group -1** sees the next message first: if the bot is waiting, that message is the answer, and `ApplicationHandlerStop` keeps it from the normal handlers. Sending a command, tapping any button or waiting 10 minutes cancels it, so a later message never goes to the developer by accident.
+
+The owner answers by tapping ↩️ Reply under the feedback or swiping on it. The person's chat ID is stored in that button's `callback_data`, so this still works after a restart.
 
 ### How is it hosted, and what happens if it crashes?
 

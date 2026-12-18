@@ -260,10 +260,18 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def module_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/module CS1010 → title, units, faculty and exam dates."""
-    if not context.args:
-        await reply(update, "Which module? For example: /module CS1010")
+    if not context.args:  # tapped in the "/" menu: ask, and their next message is the answer
+        community.wait_for(context, "module")
+        await reply(update, "📘 Which module? Type its code, like <code>CS1010</code>", community.NEVER_MIND)
         return
-    code = context.args[0].upper()
+    await look_up_module(update, context.args[0])
+
+
+async def look_up_module(update: Update, code: str) -> None:
+    code = "".join(code.split()).upper()[:20]  # "cs 1010" works too
+    if not (code.isascii() and code.isalnum() and any(c.isdigit() for c in code)):
+        await reply(update, f"🤔 <b>{escape(code)}</b> doesn't look like a module code. Try like /module CS1010")
+        return
     try:
         module = await nusmods.fetch_module(code)
     except nusmods.ModuleNotFound:
@@ -359,7 +367,7 @@ GROUP_TEXT = (
 
 
 async def gatekeeper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs before every other handler (group -2).
+    """Runs before every other handler (group -3).
 
     - Edited messages are ignored (editing an old message shouldn't re-run it).
     - In groups and channels the bot does nothing except point people to a private chat,
@@ -687,10 +695,12 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Copy .env.example to .env and add your token.")
 
     app = Application.builder().token(TOKEN).post_init(set_up_profile).build()
-    # Group -2 runs first of all: private chats only, and edited messages are ignored.
-    app.add_handler(TypeHandler(Update, gatekeeper), group=-2)
-    # Group -1 runs next: notes the date a user was last active.
-    app.add_handler(community.activity_tracker(), group=-1)
+    # Lower groups run first. -3: private chats only, and edited messages are ignored.
+    app.add_handler(TypeHandler(Update, gatekeeper), group=-3)
+    # -2: notes the date a user was last active.
+    app.add_handler(community.activity_tracker(), group=-2)
+    # -1: answers to a question the bot just asked (/feedback, /module, replying to feedback).
+    app.add_handler(community.answers(look_up_module), group=-1)
     # /add goes first, so while someone is mid-/add their typed answers go to it.
     app.add_handler(addflow.add_conversation(on_link=import_timetable))
     for handler in addflow.events_handlers():
