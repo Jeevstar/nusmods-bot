@@ -13,6 +13,7 @@ from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -49,12 +50,22 @@ def _hhmm(hhmm: str) -> str:
     return f"{hhmm[:2]}:{hhmm[2:]}"
 
 
+async def safe_edit(query, text: str, markup=None) -> None:
+    """Edit a message after a button tap. Tapping twice gives Telegram's
+    "message is not modified" error, which just means nothing changed: ignore it."""
+    try:
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except BadRequest as error:
+        if "not modified" not in str(error).lower():
+            raise
+
+
 async def _ask(update: Update, text: str, buttons: list[list[InlineKeyboardButton]] | None = None) -> None:
     """Ask the next question: edit the message if a button was tapped, else send a new one."""
     markup = InlineKeyboardMarkup(buttons) if buttons else None
     if update.callback_query:
         await update.callback_query.answer()
-        await update.callback_query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+        await safe_edit(update.callback_query, text, markup)
     else:
         await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
 
@@ -215,6 +226,11 @@ async def chose_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             if due is None:
                 await update.message.reply_text("🤔 I didn't get that time. Try like 23:59 or 5pm.")
                 return TIME
+        if draft["date"] == _today().isoformat() and due <= datetime.now(SGT).strftime("%H%M"):
+            await update.effective_message.reply_text(
+                f"⏰ {_hhmm(due)} today has already passed. Type a later time, or /cancel."
+            )
+            return TIME
         draft["start"] = due
         return await _save(update, context)
 
@@ -337,10 +353,23 @@ async def abort(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
-def add_conversation() -> ConversationHandler:
-    # Typed answers, but not taps on the bottom menu (those still work mid-/add).
+# A pasted NUSMods timetable link (full or shortened).
+LINK = filters.Regex(r"(?i)nusmods\.com/timetable/|shorten\.nusmods\.com")
+
+
+def add_conversation(on_link=None) -> ConversationHandler:
+    """on_link: what to do with a NUSMods link pasted mid-/add (the normal import)."""
+    # Typed answers, but not taps on the bottom menu (those still work mid-/add),
+    # and not a pasted timetable link (that ends /add and imports the timetable).
     menu = filters.Regex("^(" + "|".join(re.escape(b) for b in (BTN_TODAY, BTN_NEXT, BTN_WEEK, BTN_ADD, BTN_HELP)) + ")$")
-    text = filters.TEXT & ~filters.COMMAND & ~menu
+    text = filters.TEXT & ~filters.COMMAND & ~menu & ~LINK
+
+    async def link_pasted(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        context.user_data.pop("add", None)
+        if on_link is not None:
+            await on_link(update, context)
+        return ConversationHandler.END
+
     tapped = CallbackQueryHandler
     # PTB warns that button taps are tracked per chat, not per message. Per chat is
     # what we want (one /add at a time per person), so hide that warning.
@@ -351,17 +380,22 @@ def add_conversation() -> ConversationHandler:
             MessageHandler(filters.Regex(f"^{re.escape(BTN_ADD)}$"), start_add),
         ],
         states={
-            TYPE: [tapped(chose_type, pattern=r"^add:type:")],
-            MODULE: [tapped(chose_module, pattern=r"^add:mod:")],
+            TYPE: [tapped(chose_type, pattern=r"^add:type:"), MessageHandler(text, tap_please)],
+            MODULE: [tapped(chose_module, pattern=r"^add:mod:"), MessageHandler(text, typed_module)],
             MODULE_TEXT: [MessageHandler(text, typed_module)],
             TITLE: [tapped(typed_title, pattern=r"^add:title:"), MessageHandler(text, typed_title)],
             DATE: [tapped(chose_date, pattern=r"^add:date:"), MessageHandler(text, chose_date)],
             TIME: [tapped(chose_time, pattern=r"^add:time:"), MessageHandler(text, chose_time)],
             VENUE: [tapped(chose_venue, pattern=r"^add:venue:skip$"), MessageHandler(text, chose_venue)],
             CANCEL_DATE: [tapped(chose_cancel_date, pattern=r"^add:date:"), MessageHandler(text, chose_cancel_date)],
-            CANCEL_PICK: [tapped(chose_cancelled_class, pattern=r"^add:pick:")],
+            CANCEL_PICK: [tapped(chose_cancelled_class, pattern=r"^add:pick:"), MessageHandler(text, tap_please)],
         },
-        fallbacks=[tapped(abort, pattern=r"^add:abort$"), CommandHandler("cancel", abort), CommandHandler("add", start_add)],
+        fallbacks=[
+            tapped(abort, pattern=r"^add:abort$"),
+            CommandHandler("cancel", abort),
+            CommandHandler("add", start_add),
+            MessageHandler(LINK, link_pasted),
+        ],
         allow_reentry=True,
         conversation_timeout=600,  # forget a half-finished /add after 10 minutes
     )
@@ -403,7 +437,7 @@ async def list_events(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     text, markup = events_message(update.effective_chat.id)
     if update.callback_query:
         await update.callback_query.answer()
-        await update.callback_query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+        await safe_edit(update.callback_query, text, markup)
     else:
         await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
 
@@ -413,7 +447,12 @@ async def delete_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     db.delete_event(update.effective_chat.id, event_id)
     await update.callback_query.answer("Deleted")
     text, markup = events_message(update.effective_chat.id)
-    await update.callback_query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    await safe_edit(update.callback_query, text, markup)
+
+
+async def tap_please(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Typed something where a button tap was expected: stay on the same question."""
+    await update.effective_message.reply_text("👆 Tap one of the buttons above (or /cancel to stop).")
 
 
 async def expired(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

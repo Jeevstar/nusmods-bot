@@ -7,17 +7,20 @@ import re
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
 from html import escape
+from urllib.parse import urlencode
 
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
-from telegram.constants import ParseMode
+from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -154,8 +157,18 @@ async def show_day(update: Update, day: date) -> None:
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     name = escape(update.effective_user.first_name or "there")
-    if db.get_timetable(update.effective_chat.id) is not None:
-        await reply(update, f"👋 <b>Welcome back, {name}!</b>", keyboards.main_menu())
+    chat_id = update.effective_chat.id
+    if db.get_timetable(chat_id) is not None:
+        text = f"👋 <b>Welcome back, {name}!</b>"
+        # Reminders get switched off if someone blocks the bot. If they're back, say so.
+        off = []
+        if not db.get_notify_settings(chat_id)[0]:
+            off.append("morning messages (/notify on)")
+        if not db.get_nudge_minutes(chat_id):
+            off.append("before-class reminders (/nudge on)")
+        if off:
+            text += "\n\n🔕 Your " + " and ".join(off) + " are off."
+        await reply(update, text, keyboards.main_menu())
         await show_day(update, today_sg())
         return
     await reply(
@@ -280,6 +293,32 @@ def current_semester(today: date) -> int:
     return max(started, key=lambda sem: SEMESTER_START[sem]) if started else min(SEMESTER_START)
 
 
+SHARE_TEXT = "This bot sends me my NUS classes every morning and reminds me before each one, with the venue 📍"
+
+
+def share_url(bot_username: str) -> str:
+    """Opens Telegram's "send to..." picker with a ready-made message about the bot."""
+    return "https://t.me/share/url?" + urlencode({"url": f"https://t.me/{bot_username}", "text": SHARE_TEXT})
+
+
+def semester_problem(semester: int, today: date) -> str | None:
+    """Why a shared timetable shouldn't be saved, or None if it's fine.
+
+    Special Terms aren't supported, and a semester that's already over (usually
+    NUSMods showing the last tab you opened) would replace the one you need.
+    """
+    if semester not in SEMESTER_START:
+        return "😕 <b>That's a Special Term timetable.</b> I only do Semester 1 and 2 for now."
+    current = current_semester(today)
+    if SEMESTER_START[semester] < SEMESTER_START[current]:
+        return (
+            f"⚠️ <b>That's your Semester {semester} timetable, which has finished!</b>\n"
+            f"On NUSMods, switch to <b>Sem {current}</b> at the top, then share that link. "
+            "<i>(I didn't save this one, so nothing changed.)</i>"
+        )
+    return None
+
+
 async def not_understood(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A message the bot has no handler for. Guide the person instead of staying silent."""
     if db.get_timetable(update.effective_chat.id) is None:
@@ -299,6 +338,55 @@ async def not_understood(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, "🤔 I don't know that command. Here's what I can do: /help")
+
+
+async def got_picture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """People often send a screenshot of their timetable. Explain what to send instead."""
+    await reply(
+        update,
+        "📸 I can't read screenshots, but your NUSMods <b>link</b> has everything I need:\n\n" + HOW_TO_IMPORT,
+    )
+
+
+def private_chat_button(bot_username: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("💬 Chat with me", url=f"https://t.me/{bot_username}")]])
+
+
+GROUP_TEXT = (
+    "👋 I only work in a private chat, so your timetable and reminders stay yours "
+    "(and this group doesn't get everyone's reminders)."
+)
+
+
+async def gatekeeper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs before every other handler (group -2).
+
+    - Edited messages are ignored (editing an old message shouldn't re-run it).
+    - In groups and channels the bot does nothing except point people to a private chat,
+      and only when they talk to it directly, so it never spams a group.
+    Raising ApplicationHandlerStop stops all later handlers for this update.
+    """
+    if update.edited_message or update.edited_channel_post or update.channel_post:
+        raise ApplicationHandlerStop
+    chat = update.effective_chat
+    if chat is None or chat.type == ChatType.PRIVATE:
+        return  # normal: carry on to the real handlers
+
+    username = context.bot.username
+    if update.my_chat_member:  # someone added the bot to a group: say hi once
+        if update.my_chat_member.new_chat_member.status in ("member", "administrator"):
+            await context.bot.send_message(chat.id, GROUP_TEXT, reply_markup=private_chat_button(username))
+    elif update.callback_query:
+        await update.callback_query.answer("Open a private chat with me to use this.", show_alert=True)
+    elif (message := update.effective_message) and message.text:
+        replied_to_me = (
+            message.reply_to_message is not None
+            and message.reply_to_message.from_user is not None
+            and message.reply_to_message.from_user.id == context.bot.id
+        )
+        if f"@{username}".lower() in message.text.lower() or replied_to_me:
+            await message.reply_text(GROUP_TEXT, reply_markup=private_chat_button(username))
+    raise ApplicationHandlerStop
 
 
 def kept_events_note(chat_id: int, modules: list[str]) -> str:
@@ -321,7 +409,7 @@ def kept_events_note(chat_id: int, modules: list[str]) -> str:
 async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/import <link>, or just pasting a NUSMods link."""
     # Find the link anywhere in the message, e.g. "here's mine: https://nusmods.com/..."
-    match = re.search(r"\S*nusmods\.\S+", update.message.text or "")
+    match = re.search(r"\S*nusmods\.\S+", update.effective_message.text or "")
     if not match:
         await reply(update, "Paste your NUSMods share link here:\n\n" + HOW_TO_IMPORT)
         return
@@ -331,10 +419,20 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     status = await reply(update, "⏳ Reading your timetable…")
     try:
-        semester, lessons, not_found = await nusmods.build_timetable(link)
+        semester, lessons, not_found, no_classes = await nusmods.build_timetable(link)
     except nusmods.BadShareLink as error:
         await status.edit_text(
             f"😕 {escape(str(error))}\n\n<b>Here's how to get the right one:</b>\n{HOW_TO_IMPORT}",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=demo.setup_buttons(demo=False),
+        )
+        return
+
+    if problem := semester_problem(semester, today_sg()):
+        # Don't save it: it would replace the timetable they actually need.
+        await status.edit_text(
+            problem + "\n\n" + HOW_TO_IMPORT,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
             reply_markup=demo.setup_buttons(demo=False),
@@ -368,20 +466,21 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         text += "🔕 Before-class reminders are off (/nudge on)"
     if not_found:
         text += f"\n\n⚠️ Couldn't find these on NUSMods: {escape(', '.join(not_found))}"
-    current = current_semester(today_sg())
-    if semester != current:
-        # e.g. they shared last semester's timetable by mistake (NUSMods remembers the last tab)
+    if no_classes:
         text += (
-            f"\n\n⚠️ <b>That's your Semester {semester} timetable!</b> For Semester {current}, open NUSMods, "
-            f"switch to <b>Sem {current}</b>, and share that link instead."
+            f"\n\nℹ️ No classes found for {escape(', '.join(no_classes))}, so they won't show in your schedule. "
+            "That's normal for project or online-only mods. If it should have classes, pick them on NUSMods and share again."
         )
     text += kept_events_note(chat_id, modules)
 
     buttons = InlineKeyboardMarkup(
-        [[
-            InlineKeyboardButton("📅 Today", callback_data="day:today"),
-            InlineKeyboardButton("🗓️ My week", callback_data="week:today"),
-        ]]
+        [
+            [
+                InlineKeyboardButton("📅 Today", callback_data="day:today"),
+                InlineKeyboardButton("🗓️ My week", callback_data="week:today"),
+            ],
+            [InlineKeyboardButton("📤 Tell a friend", url=share_url(context.bot.username))],
+        ]
     )
     await status.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=buttons)
     # The bottom menu can't be attached to an edited message, so it comes in its own short one.
@@ -436,7 +535,8 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         status = f"✅ <b>On</b>, at {time} on days you have classes" if enabled else "🔕 <b>Off</b>"
         await reply(
             update,
-            f"☀️ <b>Morning message</b>\n{status}\n\n"
+            f"☀️ <b>Morning message</b>\n{status}\n"
+            "<i>Early class? It comes an hour before your first class instead.</i>\n\n"
             "<code>/notify 07:30</code>: change the time\n"
             "<code>/notify off</code>: turn off\n"
             "<code>/notify on</code>: turn on\n"
@@ -585,10 +685,12 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Copy .env.example to .env and add your token.")
 
     app = Application.builder().token(TOKEN).post_init(set_up_profile).build()
-    # Group -1 runs before everything else: notes the date a user was last active.
+    # Group -2 runs first of all: private chats only, and edited messages are ignored.
+    app.add_handler(TypeHandler(Update, gatekeeper), group=-2)
+    # Group -1 runs next: notes the date a user was last active.
     app.add_handler(community.activity_tracker(), group=-1)
     # /add goes first, so while someone is mid-/add their typed answers go to it.
-    app.add_handler(addflow.add_conversation())
+    app.add_handler(addflow.add_conversation(on_link=import_timetable))
     for handler in addflow.events_handlers():
         app.add_handler(handler)
     app.add_handler(CommandHandler("start", start))
@@ -628,8 +730,11 @@ def main() -> None:
         )
     )
     # Anything else: never stay silent (silence feels broken). These go last.
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, got_picture))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, not_understood))
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
+    # Stickers, voice notes, files...: same friendly answer as text it doesn't understand.
+    app.add_handler(MessageHandler(~filters.TEXT & ~filters.StatusUpdate.ALL, not_understood))
     app.add_error_handler(on_error)
 
     # Every minute, check whose morning message is due. Checking often (instead of

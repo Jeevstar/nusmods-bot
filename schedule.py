@@ -7,6 +7,7 @@ so a stray "<" or "&" can't break the message.
 
 from datetime import date, datetime, timedelta
 from html import escape
+from urllib.parse import quote
 
 from config import PUBLIC_HOLIDAYS
 
@@ -140,11 +141,18 @@ def _time(hhmm: str) -> str:
     return f"{hhmm[:2]}:{hhmm[2:]}"
 
 
+def is_online(venue: str) -> bool:
+    """NUSMods marks online classes with venues like 'E-Learn_A'."""
+    return venue.lower().replace("-", "").startswith("elearn")
+
+
 def _venue(venue: str) -> str:
     """The venue as a link to its NUSMods page (map and other classes there)."""
     if not venue:
         return ""
-    return f'📍 <a href="https://nusmods.com/venues/{escape(venue)}">{escape(venue)}</a>'
+    if is_online(venue):
+        return "💻 Online"
+    return f'📍 <a href="https://nusmods.com/venues/{quote(venue)}">{escape(venue)}</a>'
 
 
 def format_lesson(lesson: dict, weeks_note: bool = False) -> str:
@@ -339,7 +347,8 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date, week_events
         day = monday + timedelta(days=offset)
         days_lessons = day_lessons(lessons, week_events, day, sem_start)
         deadlines = deadlines_on(week_events, day)
-        if offset >= 5 and not days_lessons and not deadlines:
+        tests = tests_on(week_events, day)
+        if offset >= 5 and not days_lessons and not deadlines and not tests:
             continue  # skip empty weekends
         section = f"<b>{DAYS[day.weekday()].upper()}</b>  ·  {day.day} {day:%b}\n"
         if days_lessons:
@@ -348,8 +357,9 @@ def format_week(lessons: list[dict], any_day: date, sem_start: date, week_events
             section += f"<i>🎉 {PUBLIC_HOLIDAYS[day]}, no classes</i>"
         else:
             section += "<i>🌴 No classes</i>"
-        if deadlines:
-            # a card just before? Telegram eats one "\n" after </blockquote>
-            section += ("\n\n" if section.endswith("</blockquote>") else "\n") + format_deadlines(deadlines)
+        # a card just before? Telegram eats one "\n" after </blockquote>
+        for extra in (format_tests(tests) if tests else "", format_deadlines(deadlines) if deadlines else ""):
+            if extra:
+                section += ("\n\n" if section.endswith("</blockquote>") else "\n") + extra
         parts.append(section)
     return stack(parts)

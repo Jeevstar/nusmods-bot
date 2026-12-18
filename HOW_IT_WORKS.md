@@ -159,7 +159,19 @@ A friend needed help setting up, so I walked through it as a stranger would and 
 - **Shortened links were ignored.** `shorten.nusmods.com?shortUrl=…` links just redirect to the full link, so `nusmods.resolve_short_link` asks for it *without following the redirect*, reads where it points, and only accepts it if it points back to `nusmods.com` (so a short link can't send the bot somewhere else).
 - **Silence.** Anything the bot didn't understand got no reply, which feels broken. Two catch-all handlers are registered **last**, so they only run if nothing else matched: text gets setup help (new users) or "not sure what you mean" (existing users), and unknown commands point to /help.
 
-It also explains common mistakes instead of failing quietly: a link copied from the address bar has no classes in it ("that's the NUSMods page, not your share link"), and a Semester 1 link gets a warning to switch to Sem 2 (`current_semester` picks the semester starting within the next 60 days).
+It also explains common mistakes instead of failing quietly: a link copied from the address bar has no classes in it ("that's the NUSMods page, not your share link"), and a finished semester's link is refused with steps to switch to the current one (`current_semester` picks the semester starting within the next 60 days).
+
+### How did you make it safe for 180 real users before launch?
+
+I went through every feature trying to break it, and fixed what I found (all in `tests/test_launch_proofing.py`):
+
+- **Group chats.** A `gatekeeper` handler runs before everything (group -2). Outside private chats it stops every update, so a group can never get someone's timetable saved or receive everyone's reminders. It only replies when someone talks to the bot directly, so it never spams a group. Edited messages are ignored too, so editing an old message doesn't run it again.
+- **Wrong semester.** Sharing a finished semester (NUSMods remembers the last tab you opened) used to *overwrite* the right timetable. Now it isn't saved. Special Terms aren't supported, so they're refused with a clear message.
+- **Nothing silent.** Screenshots get "send the link instead", and stickers or voice notes get the normal help. Modules with no classes are listed after import, so a lesson type the bot couldn't read can't go missing unnoticed.
+- **/add traps.** Pasting your timetable link mid-/add now imports it, instead of saving it as a module name. Typing where a tap was expected gets a hint. A deadline time that has already passed is refused. Tapping a button twice no longer causes an error.
+- **Nightly change alerts** go out silently, since they're sent around 3am. If most modules "change" in one night, that's almost certainly a NUSMods data glitch, so everything is held and the owner is alerted. This is counted **by module, not by user**: a whole cohort takes the same mods, so one real lecture room change should alert nearly everyone.
+- **Telegram rate limits.** If Telegram says "slow down", the reminder waits and retries instead of being dropped. A load test with 180 users all due at 08:00 finishes in about 35 seconds, inside the one-minute tick.
+- **Early classes.** The default 08:00 morning message would arrive as an 08:00 class starts. Now it comes an hour before the first class (never before 06:00).
 
 ### How is it hosted, and what happens if it crashes?
 

@@ -130,9 +130,10 @@ def set_notify(chat_id: int, enabled: bool | None = None, time: str | None = Non
                 "UPDATE users SET notify_enabled = ? WHERE chat_id = ?", (int(enabled), chat_id)
             ).rowcount
         if time is not None:
-            # A new time resets last_notified, so a later time today still gets sent.
+            # last_notified stays: if today's message already went out, changing the
+            # time mustn't send a second one today.
             changed = conn.execute(
-                "UPDATE users SET notify_time = ?, last_notified = NULL WHERE chat_id = ?",
+                "UPDATE users SET notify_time = ? WHERE chat_id = ?",
                 (time, chat_id),
             ).rowcount
     return changed > 0

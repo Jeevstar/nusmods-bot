@@ -117,6 +117,28 @@ async def fetch_all(codes: set[str]) -> dict[str, dict | Exception]:
     return dict(zip(codes, results))
 
 
+def looks_like_a_glitch(changed_modules: int, total_modules: int) -> bool:
+    """True if so many modules changed in one night that the NUSMods data is probably broken.
+
+    Counted by module, not by user: a whole cohort takes the same mods, so one real
+    lecture room change can rightly alert almost everyone. A real update changes a
+    few modules; a data glitch changes most of them at once.
+    """
+    return changed_modules >= 5 and changed_modules > total_modules * 0.3
+
+
+def changed_modules(old: list[dict], new: list[dict]) -> set[str]:
+    """Modules whose lessons differ between two versions of a timetable."""
+    def by_module(lessons):
+        out: dict[str, list] = {}
+        for lesson in lessons:
+            out.setdefault(lesson["module"], []).append(sorted((k, str(v)) for k, v in lesson.items()))
+        return {code: sorted(rows) for code, rows in out.items()}
+
+    before, after = by_module(old), by_module(new)
+    return {code for code in before.keys() | after.keys() if before.get(code) != after.get(code)}
+
+
 async def check_all(bot) -> int:
     """Check every user; returns how many had changes."""
     from reminders import _send  # avoid a circular import
@@ -130,14 +152,27 @@ async def check_all(bot) -> int:
     if failed:
         log.warning("Change check couldn't fetch %d modules: %s", len(failed), ", ".join(sorted(failed)[:10]))
 
-    changed = 0
+    to_tell = []
+    modules_changed: set[str] = set()
     for chat_id, semester, lessons in users:
         new_lessons, changes = refresh_lessons(lessons, modules, semester)
-        if not changes:
-            continue
-        changed += 1
+        if changes:
+            to_tell.append((chat_id, new_lessons, changes))
+            modules_changed |= changed_modules(lessons, new_lessons)
+    if looks_like_a_glitch(len(modules_changed), len(codes)):
+        # Probably a NUSMods data hiccup: hold everything and let the owner look.
+        await admin.alert(
+            bot, f"Change check held: {len(modules_changed)} of {len(codes)} modules changed at once "
+            f"({len(to_tell)} users). Probably a NUSMods glitch, so nothing was saved or sent. "
+            "It checks again tomorrow night."
+        )
+        return 0
+
+    for chat_id, new_lessons, changes in to_tell:
         db.update_lessons(chat_id, new_lessons)
-        await _send(bot, chat_id, change_message(changes), kind="change")
+        # Sent around 3am, so silently: it's there in the morning without waking anyone.
+        await _send(bot, chat_id, change_message(changes), kind="change", disable_notification=True)
+    changed = len(to_tell)
     log.info("Change check done: %d users, %d modules, %d with changes", len(users), len(codes), changed)
     return changed
 

@@ -180,10 +180,12 @@ def pick_lessons(module: dict, semester: int, chosen: dict[str, str]) -> list[di
     return picked
 
 
-async def build_timetable(link: str) -> tuple[int, list[dict], list[str]]:
+async def build_timetable(link: str) -> tuple[int, list[dict], list[str], list[str]]:
     """Turn a share link into the user's actual lessons.
 
-    Returns (semester, lessons, codes that weren't found).
+    Returns (semester, lessons, codes that weren't found, codes with no classes).
+    "No classes" catches modules without lessons (e.g. project or online-only mods)
+    and any lesson type we couldn't read, so nothing goes missing silently.
     """
     async with httpx.AsyncClient(timeout=15) as client:
         link = await resolve_short_link(link, client)
@@ -196,11 +198,15 @@ async def build_timetable(link: str) -> tuple[int, list[dict], list[str]]:
 
     lessons: list[dict] = []
     not_found: list[str] = []
+    no_classes: list[str] = []
     for code, result in zip(modules, results):
         if isinstance(result, ModuleNotFound):
             not_found.append(code)
         elif isinstance(result, Exception):
             raise result  # network trouble: let the bot report it
         else:
-            lessons.extend(pick_lessons(result, semester, modules[code]))
-    return semester, lessons, not_found
+            picked = pick_lessons(result, semester, modules[code])
+            if not picked:
+                no_classes.append(code)
+            lessons.extend(picked)
+    return semester, lessons, not_found, no_classes

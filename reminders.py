@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import date, datetime, timedelta
 
-from telegram.error import Forbidden
+from telegram.error import Forbidden, RetryAfter
 from telegram.ext import ContextTypes
 
 import admin
@@ -133,9 +133,16 @@ async def _send(bot, chat_id: int, text: str, kind: str = "other", **options) ->
     kind ('morning', 'nudge', 'deadline', 'weekly', 'exam', 'change') is counted for /status.
     """
     try:
-        await bot.send_message(
-            chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True, **options
-        )
+        try:
+            await bot.send_message(
+                chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True, **options
+            )
+        except RetryAfter as error:
+            # Telegram says "slow down" (too many messages at once): wait as told, try once more.
+            await asyncio.sleep(error.retry_after)
+            await bot.send_message(
+                chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True, **options
+            )
         db.bump(f"sent:{kind}")
     except Forbidden:
         log.info("Chat %s blocked the bot; turning off their reminders", chat_id)
@@ -148,6 +155,22 @@ async def _send(bot, chat_id: int, text: str, kind: str = "other", **options) ->
 
 # ---------- Morning message ----------
 
+EARLIEST_MORNING = 6 * 60  # never message before 06:00
+
+
+def send_time(notify_time: str, todays: list[dict]) -> str:
+    """When today's morning message should go out.
+
+    Normally the user's chosen time. But a message at 08:00 is useless for an 08:00
+    class, so if the first class starts less than an hour after their time, it comes
+    an hour before that class instead (never before 06:00).
+    """
+    if not todays:
+        return notify_time
+    first = min(lesson["startTime"] for lesson in todays)
+    hour_before = max(int(first[:2]) * 60 + int(first[2:]) - 60, EARLIEST_MORNING)
+    return min(notify_time, f"{hour_before // 60:02d}:{hour_before % 60:02d}")
+
 
 async def morning_check(bot, now: datetime) -> None:
     """Send the morning message to everyone whose time has come.
@@ -156,17 +179,19 @@ async def morning_check(bot, now: datetime) -> None:
     """
     today = now.date()
     for user in db.get_users_to_notify():
-        if not is_due(now, user.notify_time, user.last_notified):
-            continue
-
-        # Mark it done first, so a crash or error never causes a repeat message.
-        db.mark_notified(user.chat_id, today.isoformat())
-
+        if user.last_notified == today.isoformat():
+            continue  # already done today
         sem_start = SEMESTER_START.get(user.semester)
         if sem_start is None:
             continue
         todays_events = db.get_events(user.chat_id, today.isoformat())
         has_classes = active(day_lessons(user.lessons, todays_events, today, sem_start))
+        if not is_due(now, send_time(user.notify_time, has_classes), user.last_notified):
+            continue
+
+        # Mark it done first, so a crash or error never causes a repeat message.
+        db.mark_notified(user.chat_id, today.isoformat())
+
         if not has_classes and not deadlines_on(todays_events, today) and not tests_on(todays_events, today):
             continue  # nothing on today (weekend, recess, before the semester...): stay quiet
 
