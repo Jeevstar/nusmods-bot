@@ -413,7 +413,9 @@ async def import_timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not match:
         await reply(update, "Paste your NUSMods share link here:\n\n" + HOW_TO_IMPORT)
         return
-    link = match.group(0)
+    # Punctuation around the link isn't part of it: "(https://...LEC:1)." would
+    # otherwise make the last class number "1)." and that class would go missing.
+    link = match.group(0).strip("()[]<>\"'.,;!?")
     if not link.startswith("http"):
         link = "https://" + link
 

@@ -359,3 +359,41 @@ def test_early_class_morning_message_is_sent_at_7(temp_db):
 def test_share_link_is_telegram_share_picker():
     url = bot.share_url("nusmods_helper_bot")
     assert url.startswith("https://t.me/share/url?") and "nusmods_helper_bot" in url
+
+
+# ---------- Punctuation around a pasted link ----------
+
+
+@pytest.mark.parametrize("text", [
+    "here's mine: https://nusmods.com/timetable/sem-2/share?MA1521=LEC:1.",
+    "(https://nusmods.com/timetable/sem-2/share?MA1521=LEC:1)",
+    "https://nusmods.com/timetable/sem-2/share?MA1521=LEC:1!",
+])
+def test_punctuation_around_link_is_ignored(temp_db, monkeypatch, text):
+    seen = []
+
+    async def fake_build(link):
+        seen.append(link)
+        return 2, [], [], []
+
+    class Status:
+        async def edit_text(self, *a, **k):
+            pass
+
+    async def fake_reply(update, text, markup=None):
+        return Status()
+
+    monkeypatch.setattr(bot.nusmods, "build_timetable", fake_build)
+    monkeypatch.setattr(bot, "reply", fake_reply)
+    update = SimpleNamespace(effective_message=Msg(text), effective_chat=SimpleNamespace(id=1))
+    asyncio.run(bot.import_timetable(update, None))
+    assert seen == ["https://nusmods.com/timetable/sem-2/share?MA1521=LEC:1"]
+
+
+def test_sunday_preview_says_online():
+    import weekly
+
+    lesson = {"module": "GEA1000", "lessonType": "Lecture", "classNo": "1", "day": "Monday",
+              "startTime": "1000", "endTime": "1200", "venue": "E-Learn_A", "weeks": list(range(1, 14))}
+    text = weekly.preview_text([lesson], date(2027, 1, 18), date(2027, 1, 11))
+    assert "online" in text and "E-Learn" not in text

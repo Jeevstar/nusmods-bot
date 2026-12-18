@@ -12,7 +12,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 import db
 import exams
 from config import PUBLIC_HOLIDAYS, SEMESTER_START
-from schedule import DAYS, active, day_lessons, deadlines_on, teaching_week
+from schedule import DAYS, active, is_online, day_lessons, deadlines_on, teaching_week
 
 SEND_AT = "20:00"
 
@@ -92,7 +92,8 @@ def preview_text(
     first_day = next((d for d in days if per_day[d]), None)
     if first_day is not None:
         first = per_day[first_day][0]
-        where = f" @ {escape(first['venue'])}" if first.get("venue") else ""
+        venue = first.get("venue") or ""
+        where = " · online" if is_online(venue) else (f" @ {escape(venue)}" if venue else "")
         lines.append(
             f"☀️ First up: <b>{DAYS[first_day.weekday()][:3]} {_hhmm(first['startTime'])}</b> "
             f"{escape(first['module'])} {escape(first['lessonType'])}{where}"
