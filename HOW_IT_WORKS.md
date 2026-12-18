@@ -151,6 +151,16 @@ A handler in **group -1** (runs before all others) saves only *today's date* as 
 
 A `ReplyKeyboardMarkup` replaces the phone keyboard with buttons. Tapping one just sends its text (e.g. "📅 Today"), and a `MessageHandler` with an exact-match regex maps it to the same function as `/today`. The `/add` conversation ignores these texts, so tapping the menu mid-/add doesn't get mistaken for an answer.
 
+### How did user testing change the setup flow?
+
+A friend needed help setting up, so I walked through it as a stranger would and fixed three traps:
+
+- **The steps didn't match NUSMods.** They now follow NUSMods' own *Share/Sync → Telegram* button, which sends the link straight to the bot. The steps live in one place (`demo.HOW_TO_IMPORT`), and `bot.reply()` automatically attaches the 🌐 Open NUSMods button whenever a message contains them.
+- **Shortened links were ignored.** `shorten.nusmods.com?shortUrl=…` links just redirect to the full link, so `nusmods.resolve_short_link` asks for it *without following the redirect*, reads where it points, and only accepts it if it points back to `nusmods.com` (so a short link can't send the bot somewhere else).
+- **Silence.** Anything the bot didn't understand got no reply, which feels broken. Two catch-all handlers are registered **last**, so they only run if nothing else matched: text gets setup help (new users) or "not sure what you mean" (existing users), and unknown commands point to /help.
+
+It also explains common mistakes instead of failing quietly: a link copied from the address bar has no classes in it ("that's the NUSMods page, not your share link"), and a Semester 1 link gets a warning to switch to Sem 2 (`current_semester` picks the semester starting within the next 60 days).
+
 ### How is it hosted, and what happens if it crashes?
 
 A Linux server (Azure VM) runs the bot as a **systemd service** (`deploy/nusmods-bot.service`). systemd starts it on boot and restarts it 10 seconds after any crash (`Restart=always`). That's also how `/restart` works: the bot just exits cleanly, and systemd starts it again. On every start the bot DMs the owner 🟢, so a crash-and-restart never goes unnoticed, and errors DM the owner 🚨 (rate-limited so a repeating bug can't spam).
